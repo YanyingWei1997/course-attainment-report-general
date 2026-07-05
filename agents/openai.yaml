@@ -1,0 +1,4 @@
+interface:
+  display_name: "通用课程达成报告"
+  short_description: "按任意学校课程材料生成达成度明细和报告"
+  default_prompt: "请使用 $course-attainment-report-general 根据课程大纲、审核表、成绩登分册生成不绑定固定院校名称的课程目标达成明细与报告。"

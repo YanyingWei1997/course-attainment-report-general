@@ -1,0 +1,28 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+.env
+.venv/
+venv/
+
+# Generated course outputs
+课程目标达成度报告生成结果*/
+报告/
+计算表/
+预览图/
+配置数据/
+校验结果/
+outputs/
+results/
+tmp/
+temp/
+
+# Institution-specific templates are not committed to the generic repo.
+templates/*.docx
+templates/*.xlsx
+references/report-template-manifest*.json
+
+# Private source materials should not be committed
+data/raw/
+data/private/
+*.log
