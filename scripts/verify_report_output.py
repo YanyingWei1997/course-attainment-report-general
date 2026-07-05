@@ -27,13 +27,10 @@ EXPECTED_SECTION_SETUPS = [
 ]
 EXPECTED_TABLE_COLS = [8, 4, 9, 8, 4, 2]
 SOURCE_TEMPLATE_STRINGS = [
-    "Python 与 AI 编程",
-    "Python与 AI 编程",
-    "20241066001",
-    "宋晓歌",
-    "/Users/ying/Desktop/授课材料/2025Python",
+    "/Users/",
+    "file://",
 ]
-FIXED_INSTITUTION_STRINGS = ["南宁学院"]
+FIXED_INSTITUTION_STRINGS: list[str] = []
 
 
 def load_json(path: Path | None) -> dict[str, Any]:

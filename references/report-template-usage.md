@@ -65,13 +65,13 @@ references/report-template-manifest_某校版.json
 示例命令：
 
 ```bash
-python /Users/ying/.codex/skills/course-attainment-report-general/scripts/build_report_template_from_source.py 外校课程目标达成报告.docx \
-  --output /Users/ying/.codex/skills/course-attainment-report-general/templates/课程目标达成评价报告_空模板_某校版.docx \
-  --manifest /Users/ying/.codex/skills/course-attainment-report-general/references/report-template-manifest_某校版.json
+python scripts/build_report_template_from_source.py 外校课程目标达成报告.docx \
+  --output templates/课程目标达成评价报告_空模板_某校版.docx \
+  --manifest references/report-template-manifest_某校版.json
 
-python /Users/ying/.codex/skills/course-attainment-report-general/scripts/verify_report_template.py \
-  /Users/ying/.codex/skills/course-attainment-report-general/templates/课程目标达成评价报告_空模板_某校版.docx \
-  --manifest /Users/ying/.codex/skills/course-attainment-report-general/references/report-template-manifest_某校版.json
+python scripts/verify_report_template.py \
+  templates/课程目标达成评价报告_空模板_某校版.docx \
+  --manifest references/report-template-manifest_某校版.json
 ```
 
 ## 模板结构
@@ -178,10 +178,10 @@ python /Users/ying/.codex/skills/course-attainment-report-general/scripts/verify
 推荐校验命令：
 
 ```bash
-python /Users/ying/.codex/skills/course-attainment-report-general/scripts/verify_report_template.py \
-  /Users/ying/.codex/skills/course-attainment-report-general/templates/课程目标达成评价报告_空模板.docx
+python scripts/verify_report_template.py \
+  templates/课程目标达成评价报告_空模板.docx
 
-python /Users/ying/.codex/skills/course-attainment-report-general/scripts/verify_report_output.py \
+python scripts/verify_report_output.py \
   报告/课程目标达成评价报告.docx \
   --config 配置数据/config.json \
   --check-json 校验结果/配平校验/attainment_check.json \
@@ -192,19 +192,19 @@ python /Users/ying/.codex/skills/course-attainment-report-general/scripts/verify
 若正式报告使用的是上传学习得到的新模板，还必须显式指定模板和 manifest：
 
 ```bash
-python /Users/ying/.codex/skills/course-attainment-report-general/scripts/render_report_template.py 配置数据/config.json \
+python scripts/render_report_template.py 配置数据/config.json \
   --check-json 校验结果/配平校验/attainment_check.json \
   --detail-image 预览图/课程目标达成值计算及分数明细.png \
   --metadata 配置数据/report_metadata.json \
-  --template /Users/ying/.codex/skills/course-attainment-report-general/templates/课程目标达成评价报告_空模板_某校版.docx \
+  --template templates/课程目标达成评价报告_空模板_某校版.docx \
   --output 报告/课程目标达成评价报告.docx
 
-python /Users/ying/.codex/skills/course-attainment-report-general/scripts/verify_report_output.py 报告/课程目标达成评价报告.docx \
+python scripts/verify_report_output.py 报告/课程目标达成评价报告.docx \
   --config 配置数据/config.json \
   --check-json 校验结果/配平校验/attainment_check.json \
   --metadata 配置数据/report_metadata.json \
   --detail-image 预览图/课程目标达成值计算及分数明细.png \
-  --template-manifest /Users/ying/.codex/skills/course-attainment-report-general/references/report-template-manifest_某校版.json
+  --template-manifest references/report-template-manifest_某校版.json
 ```
 
 正式报告生成后，应再人工或脚本检查：

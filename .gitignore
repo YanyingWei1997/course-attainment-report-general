@@ -17,10 +17,13 @@ results/
 tmp/
 temp/
 
-# Institution-specific templates are not committed to the generic repo.
+# Institution-specific templates are ignored; de-identified example defaults are tracked.
 templates/*.docx
 templates/*.xlsx
 references/report-template-manifest*.json
+!templates/课程目标达成评价报告_空模板.docx
+!templates/课程目标达成值计算及分数明细_空模板.xlsx
+!references/report-template-manifest.json
 
 # Private source materials should not be committed
 data/raw/

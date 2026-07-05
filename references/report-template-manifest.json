@@ -1,0 +1,76 @@
+{
+  "template": "templates/课程目标达成评价报告_空模板.docx",
+  "sections": 4,
+  "section_page_setup": [
+    {
+      "page_width": 6623685,
+      "page_height": 9359900,
+      "left_margin": 720090,
+      "right_margin": 720090,
+      "top_margin": 720090,
+      "bottom_margin": 720090
+    },
+    {
+      "page_width": 9359900,
+      "page_height": 6623685,
+      "left_margin": 720090,
+      "right_margin": 720090,
+      "top_margin": 720090,
+      "bottom_margin": 720090
+    },
+    {
+      "page_width": 6623685,
+      "page_height": 9359900,
+      "left_margin": 720090,
+      "right_margin": 720090,
+      "top_margin": 720090,
+      "bottom_margin": 720090
+    },
+    {
+      "page_width": 6623685,
+      "page_height": 9359900,
+      "left_margin": 720090,
+      "right_margin": 720090,
+      "top_margin": 720090,
+      "bottom_margin": 720090
+    }
+  ],
+  "tables": [
+    {
+      "rows": 6,
+      "cols": 8
+    },
+    {
+      "rows": 4,
+      "cols": 4
+    },
+    {
+      "rows": 5,
+      "cols": 9
+    },
+    {
+      "rows": 10,
+      "cols": 8
+    },
+    {
+      "rows": 4,
+      "cols": 4
+    },
+    {
+      "rows": 4,
+      "cols": 2
+    }
+  ],
+  "paragraphs": 34,
+  "inline_charts": [
+    {
+      "width": 6616700,
+      "height": 3657600
+    }
+  ],
+  "drawing_count": 2,
+  "chart_reference_count": 1,
+  "image_reference_count": 2,
+  "has_chart_part": true,
+  "chart_external_links": []
+}

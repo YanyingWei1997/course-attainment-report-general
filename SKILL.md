@@ -21,7 +21,7 @@ Excel 正式输出只能保留必要工作表：`课程目标达成度` 和 `绘
 
 Word 版“课程目标达成评价报告”必须基于 `templates/课程目标达成评价报告_空模板.docx` 生成。该模板是从用户提供的正式报告剥离出的复刻底版，不得用空白 Word 文档重新排版。模板必须保留原报告的 4 个 section、页面方向切换、6 个表、原生 Word 柱状图对象，以及第六部分“课程目标达成值计算及分数明细”的图片位置；生成正式报告时必须替换所有占位符、更新图表数据、替换第六部分明细表图片，并保持图表、图注、表格顺序和页面结构不变。
 
-本通用版不得绑定固定学校、学院、专业、教师、课程或班级。报告标题、开课单位、教研室、课程类别、考核形式和评价责任人都必须从 `config.json` 或 `report_metadata.json` 读取。若 `report_metadata.json` 提供 `institution_name` 或 `school_name`，报告标题使用“学校名 + 课程目标达成评价报告”；若未提供，则标题只写“课程目标达成评价报告”。不得默认写入“南宁学院”或任何其他固定院校名称。
+本通用版不得绑定固定学校、学院、专业、教师、课程或班级。报告标题、开课单位、教研室、课程类别、考核形式和评价责任人都必须从 `config.json` 或 `report_metadata.json` 读取。若 `report_metadata.json` 提供 `institution_name` 或 `school_name`，报告标题使用“学校名 + 课程目标达成评价报告”；若未提供，则标题只写“课程目标达成评价报告”。不得默认写入任何固定院校名称。
 
 如果用户提供其他学校、学院或专业已有的“课程目标达成评价报告”模板、空表或往年成品报告，可以上传该文件作为新模板学习来源。处理时先把源文件视为版式权威，用 `scripts/build_report_template_from_source.py` 剥离旧课程数据、旧学生信息、旧图表外链和固定校名，生成新的空白 Word 模板；再运行模板校验。新模板必须另存为清晰中文文件名，例如 `templates/课程目标达成评价报告_空模板_某校版.docx`，对应 manifest 保存为 `references/report-template-manifest_某校版.json`。除非用户明确要求“设为默认模板”，不得覆盖 `templates/课程目标达成评价报告_空模板.docx`。
 
@@ -282,8 +282,8 @@ Word 模板不是普通文字模板，而是复刻版式资产。正式报告必
 使用 `scripts/check_attainment_config.py` 校验 M 配置是否配平，也可用 CSV 成绩计算汇总：
 
 ```bash
-python /Users/ying/.codex/skills/course-attainment-report-general/scripts/check_attainment_config.py 配置数据/config.json --out-dir 校验结果/配平校验
-python /Users/ying/.codex/skills/course-attainment-report-general/scripts/check_attainment_config.py 配置数据/config.json --grades grades.csv --out-dir 校验结果/配平校验
+python scripts/check_attainment_config.py 配置数据/config.json --out-dir 校验结果/配平校验
+python scripts/check_attainment_config.py 配置数据/config.json --grades grades.csv --out-dir 校验结果/配平校验
 ```
 
 配置字段说明见 `references/config-schema.md`。处理真实课程时，先从材料生成配置，再运行脚本校验。
@@ -293,7 +293,7 @@ python /Users/ying/.codex/skills/course-attainment-report-general/scripts/check_
 使用 `scripts/render_attainment_template.py` 基于正式空模板生成 Excel 计算表：
 
 ```bash
-python /Users/ying/.codex/skills/course-attainment-report-general/scripts/render_attainment_template.py 配置数据/config.json \
+python scripts/render_attainment_template.py 配置数据/config.json \
   --grades grades.csv \
   --output 计算表/课程目标达成值计算及分数明细.xlsx
 ```
@@ -303,8 +303,8 @@ python /Users/ying/.codex/skills/course-attainment-report-general/scripts/render
 使用 `scripts/build_report_template_from_source.py` 从用户提供的正式 Word 报告剥离复刻空模板：
 
 ```bash
-python /Users/ying/.codex/skills/course-attainment-report-general/scripts/build_report_template_from_source.py source_report.docx \
-  --output /Users/ying/.codex/skills/course-attainment-report-general/templates/课程目标达成评价报告_空模板.docx
+python scripts/build_report_template_from_source.py source_report.docx \
+  --output templates/课程目标达成评价报告_空模板.docx
 ```
 
 该脚本会保留原报告的页面结构、6 个表、Word 图表对象和第六部分明细图位置，同时清空旧课程数据、旧达成值、旧学生名单和旧 Excel 外部链接。
@@ -312,9 +312,9 @@ python /Users/ying/.codex/skills/course-attainment-report-general/scripts/build_
 学习外校或新样式模板时，必须另存为带学校或模板口径的中文文件名，并同步写出 manifest：
 
 ```bash
-python /Users/ying/.codex/skills/course-attainment-report-general/scripts/build_report_template_from_source.py 外校课程目标达成报告.docx \
-  --output /Users/ying/.codex/skills/course-attainment-report-general/templates/课程目标达成评价报告_空模板_某校版.docx \
-  --manifest /Users/ying/.codex/skills/course-attainment-report-general/references/report-template-manifest_某校版.json
+python scripts/build_report_template_from_source.py 外校课程目标达成报告.docx \
+  --output templates/课程目标达成评价报告_空模板_某校版.docx \
+  --manifest references/report-template-manifest_某校版.json
 ```
 
 源文件若包含学生名单、成绩或教师个人信息，只用于剥离模板；不要把含隐私的源文件长期放入 skill 资产，除非用户明确要求并确认可以保存。
@@ -322,8 +322,8 @@ python /Users/ying/.codex/skills/course-attainment-report-general/scripts/build_
 使用 `scripts/verify_report_template.py` 校验 Word 报告模板是否仍满足复刻要求：
 
 ```bash
-python /Users/ying/.codex/skills/course-attainment-report-general/scripts/verify_report_template.py \
-  /Users/ying/.codex/skills/course-attainment-report-general/templates/课程目标达成评价报告_空模板.docx
+python scripts/verify_report_template.py \
+  templates/课程目标达成评价报告_空模板.docx
 ```
 
 校验结果必须为 `ok: true`，且 `errors`、`warnings` 均为空。若校验不通过，不得使用该模板生成正式报告。
@@ -331,15 +331,15 @@ python /Users/ying/.codex/skills/course-attainment-report-general/scripts/verify
 校验外校或新样式模板时必须指定对应 manifest：
 
 ```bash
-python /Users/ying/.codex/skills/course-attainment-report-general/scripts/verify_report_template.py \
-  /Users/ying/.codex/skills/course-attainment-report-general/templates/课程目标达成评价报告_空模板_某校版.docx \
-  --manifest /Users/ying/.codex/skills/course-attainment-report-general/references/report-template-manifest_某校版.json
+python scripts/verify_report_template.py \
+  templates/课程目标达成评价报告_空模板_某校版.docx \
+  --manifest references/report-template-manifest_某校版.json
 ```
 
 使用 `scripts/render_report_template.py` 基于复刻模板生成正式 Word 报告：
 
 ```bash
-python /Users/ying/.codex/skills/course-attainment-report-general/scripts/render_report_template.py 配置数据/config.json \
+python scripts/render_report_template.py 配置数据/config.json \
   --check-json 校验结果/配平校验/attainment_check.json \
   --detail-image 预览图/课程目标达成值计算及分数明细.png \
   --metadata 配置数据/report_metadata.json \
@@ -351,18 +351,18 @@ python /Users/ying/.codex/skills/course-attainment-report-general/scripts/render
 使用外校或新样式模板生成报告时，必须显式指定模板文件：
 
 ```bash
-python /Users/ying/.codex/skills/course-attainment-report-general/scripts/render_report_template.py 配置数据/config.json \
+python scripts/render_report_template.py 配置数据/config.json \
   --check-json 校验结果/配平校验/attainment_check.json \
   --detail-image 预览图/课程目标达成值计算及分数明细.png \
   --metadata 配置数据/report_metadata.json \
-  --template /Users/ying/.codex/skills/course-attainment-report-general/templates/课程目标达成评价报告_空模板_某校版.docx \
+  --template templates/课程目标达成评价报告_空模板_某校版.docx \
   --output 报告/课程目标达成评价报告.docx
 ```
 
 使用 `scripts/verify_report_output.py` 校验正式 Word 报告：
 
 ```bash
-python /Users/ying/.codex/skills/course-attainment-report-general/scripts/verify_report_output.py 报告/课程目标达成评价报告.docx \
+python scripts/verify_report_output.py 报告/课程目标达成评价报告.docx \
   --config 配置数据/config.json \
   --check-json 校验结果/配平校验/attainment_check.json \
   --metadata 配置数据/report_metadata.json \
@@ -372,12 +372,12 @@ python /Users/ying/.codex/skills/course-attainment-report-general/scripts/verify
 使用外校或新样式模板生成的正式报告，校验时必须带上对应 manifest：
 
 ```bash
-python /Users/ying/.codex/skills/course-attainment-report-general/scripts/verify_report_output.py 报告/课程目标达成评价报告.docx \
+python scripts/verify_report_output.py 报告/课程目标达成评价报告.docx \
   --config 配置数据/config.json \
   --check-json 校验结果/配平校验/attainment_check.json \
   --metadata 配置数据/report_metadata.json \
   --detail-image 预览图/课程目标达成值计算及分数明细.png \
-  --template-manifest /Users/ying/.codex/skills/course-attainment-report-general/references/report-template-manifest_某校版.json
+  --template-manifest references/report-template-manifest_某校版.json
 ```
 
 校验器必须确认：正式报告保留 4 个 section、6 个表、1 个原生 Word 图表、1 个明细图；没有 `【...】` 占位符；没有旧模板课程数据或旧外部 Excel 链接；学年学期整句、课程类别选项和考核形式填充内容的下划线符合要求，其中学年学期整句和课程类别选项下划线必须连续覆盖中间空格；第四部分标题设置为新页开始且与表 4 保持同页；`图1` 柱状图设置为新页开始且与图注保持同页；课程类别选项带下划线且勾选正确；表 4 公式中的评价依据权重使用紧凑百分比显示，整数百分比不能保留 `.00`；表 4 评价依据来源说明不含“登分册”“成绩均分”“批改汇总”等过程性措辞；图表中的 M 分类、达成度和期望值与配置及校验结果一致；表 4 每一行评价依据归属于正确课程目标，不存在目标编号错位；动态目标数量导致的表格行数与实际 `objectives` 和 `evidence` 数量一致。
@@ -393,7 +393,7 @@ python /Users/ying/.codex/skills/course-attainment-report-general/scripts/verify
 - 每个 M 的赋分合计与目标权重一致。
 - 全部 M 的赋分合计为 100。
 - 新生成的交付文件夹使用中文命名，目录名清楚写出内容、日期和版本口径；内部子文件夹优先使用 `报告`、`计算表`、`预览图`、`配置数据`、`校验结果`，不得把正式交付散落在含义不清的英文目录中。
-- 正式报告不得默认写入“南宁学院”或任何其他固定学校名称；学校名、学院名、开课单位和教研室必须来自本次材料、`config.json` 或 `report_metadata.json`。
+- 正式报告不得默认写入任何固定学校名称；学校名、学院名、开课单位和教研室必须来自本次材料、`config.json` 或 `report_metadata.json`。
 - 每条评价依据的 `评价依据权重 × 目标分值` 与赋分一致；若存在四舍五入差异，必须在明细中保留足够小数并说明。
 - 评价依据权重在可配平、可解释的情况下优先为整数百分比；若出现 `9.09%`、`18.18%` 等非整数百分比，必须确认整数化不可行或会破坏大纲/审核表口径，并在来源说明中保留原因。
 - 若评价依据权重为整数百分比，Excel 和 Word 中必须显示为 `10%`、`20%`、`50%` 这类格式，不保留小数点后两位。

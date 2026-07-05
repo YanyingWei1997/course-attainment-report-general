@@ -24,20 +24,8 @@ EXPECTED_SECTION_SETUPS = [
     (6623685, 9359900, 720090, 720090, 720090, 720090),
 ]
 DISALLOWED_SOURCE_STRINGS = [
-    "南宁学院",
-    "Python 与 AI 编程",
-    "Python与 AI 编程",
-    "Python与",
-    "韦艳莹",
-    "24 级金融科技",
-    "数字经济学院",
-    "金融科技",
-    "0.7735",
-    "0.8454",
-    "0.9355",
-    "20241066001",
-    "宋晓歌",
-    "/Users/ying/Desktop",
+    "/Users/",
+    "file://",
 ]
 
 
