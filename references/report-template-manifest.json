@@ -1,6 +1,7 @@
 {
   "template": "templates/课程目标达成评价报告_空模板.docx",
-  "sections": 4,
+  "template_version": "2026",
+  "sections": 3,
   "section_page_setup": [
     {
       "page_width": 6623685,
@@ -25,14 +26,6 @@
       "right_margin": 720090,
       "top_margin": 720090,
       "bottom_margin": 720090
-    },
-    {
-      "page_width": 6623685,
-      "page_height": 9359900,
-      "left_margin": 720090,
-      "right_margin": 720090,
-      "top_margin": 720090,
-      "bottom_margin": 720090
     }
   ],
   "tables": [
@@ -45,11 +38,11 @@
       "cols": 4
     },
     {
-      "rows": 5,
-      "cols": 9
+      "rows": 6,
+      "cols": 13
     },
     {
-      "rows": 10,
+      "rows": 11,
       "cols": 8
     },
     {
@@ -61,16 +54,17 @@
       "cols": 2
     }
   ],
-  "paragraphs": 34,
+  "paragraphs": 27,
   "inline_charts": [
     {
       "width": 6616700,
       "height": 3657600
     }
   ],
-  "drawing_count": 2,
+  "drawing_count": 1,
   "chart_reference_count": 1,
-  "image_reference_count": 2,
+  "image_reference_count": 0,
   "has_chart_part": true,
+  "has_detail_image_slot": false,
   "chart_external_links": []
 }

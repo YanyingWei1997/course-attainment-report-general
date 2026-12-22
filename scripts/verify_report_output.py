@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a rendered Word course-attainment report against the template contract."""
+"""Verify a rendered Word course-attainment report against the 2026 (or legacy) template contract."""
 
 from __future__ import annotations
 
@@ -17,26 +17,56 @@ from docx.oxml.ns import qn
 from lxml import etree
 
 
+SKILL_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_MANIFEST = SKILL_ROOT / "references" / "report-template-manifest.json"
+DEFAULT_ENFORCE_EXPLICIT_INSTITUTION = True
+
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 CHART_NS = "http://schemas.openxmlformats.org/drawingml/2006/chart"
-NS = {"c": CHART_NS}
+NS = {"w": W_NS, "a": A_NS, "c": CHART_NS}
+
 EXPECTED_SECTION_SETUPS = [
     (6623685, 9359900, 720090, 720090, 720090, 720090),
     (9359900, 6623685, 720090, 720090, 720090, 720090),
     (6623685, 9359900, 720090, 720090, 720090, 720090),
-    (6623685, 9359900, 720090, 720090, 720090, 720090),
 ]
-EXPECTED_TABLE_COLS = [8, 4, 9, 8, 4, 2]
+EXPECTED_TABLE_COLS = [8, 4, 13, 8, 4, 2]
 SOURCE_TEMPLATE_STRINGS = [
+    "附件5",
     "/Users/",
     "file://",
 ]
-FIXED_INSTITUTION_STRINGS: list[str] = []
 
 
 def load_json(path: Path | None) -> dict[str, Any]:
     if path is None:
         return {}
+    if not path.exists():
+        raise FileNotFoundError(path)
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def fmt(value: float, digits: int = 2) -> str:
+    return f"{float(value):.{digits}f}"
+
+
+def fmt3(value: float) -> str:
+    return f"{float(value):.3f}"
+
+
+def compact(value: float, digits: int = 2) -> str:
+    rounded = round(float(value), digits)
+    if abs(rounded - round(rounded)) < 10 ** (-digits):
+        return str(int(round(rounded)))
+    return f"{rounded:.{digits}f}"
+
+
+def pct_compact(value: float, digits: int = 2) -> str:
+    percent = float(value) * 100
+    if abs(percent - round(percent)) < 10 ** (-digits):
+        return f"{int(round(percent))}%"
+    return f"{percent:.{digits}f}%"
 
 
 def expected_section_setups(manifest: dict[str, Any]) -> list[tuple[int, int, int, int, int, int]]:
@@ -139,23 +169,14 @@ def chart_series(docx_path: Path) -> dict[str, list[str]]:
     return output
 
 
-def compact(value: float, digits: int = 2) -> str:
-    rounded = round(float(value), digits)
-    if abs(rounded - round(rounded)) < 10 ** (-digits):
-        return str(int(round(rounded)))
-    return f"{rounded:.{digits}f}"
-
-
-def pct_compact(value: float, digits: int = 2) -> str:
-    percent = float(value) * 100
-    if abs(percent - round(percent)) < 10 ** (-digits):
-        return f"{int(round(percent))}%"
-    return f"{percent:.{digits}f}%"
-
-
 def has_direct_underline(run) -> bool:
     r_pr = run._r.rPr
-    return r_pr is not None and r_pr.find(qn("w:u")) is not None
+    if r_pr is None:
+        return False
+    u = r_pr.find(qn("w:u"))
+    if u is None:
+        return False
+    return u.get(qn("w:val"), "single") not in ("none", "0", "false")
 
 
 def is_underlined(run) -> bool:
@@ -164,7 +185,13 @@ def is_underlined(run) -> bool:
 
 def paragraph_has_property(paragraph, property_name: str) -> bool:
     p_pr = paragraph._p.pPr
-    return p_pr is not None and p_pr.find(qn(f"w:{property_name}")) is not None
+    if p_pr is None:
+        return False
+    node = p_pr.find(qn(f"w:{property_name}"))
+    if node is None:
+        return False
+    val = node.get(qn("w:val"))
+    return val not in ("0", "false", "False")
 
 
 def paragraph_has_drawing(paragraph) -> bool:
@@ -176,20 +203,23 @@ def semester_cn(value: str) -> str:
     return mapping.get(str(value).strip(), str(value).strip())
 
 
+def merged_report_metadata(config: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any]:
+    return {**config.get("report", {}), **metadata.get("report", {}), **metadata}
+
+
 def expected_values(config: dict[str, Any], metadata: dict[str, Any]) -> list[float]:
     objectives = config.get("objectives", [])
-    report = {**config.get("report", {}), **metadata.get("report", {}), **metadata}
+    report = merged_report_metadata(config, metadata)
     if "expected_values" in report:
         values = report["expected_values"]
         if isinstance(values, dict):
-            return [float(values.get(obj["id"], values.get(str(i + 1), report.get("expected_value", 0.7)))) for i, obj in enumerate(objectives)]
+            return [
+                float(values.get(obj["id"], values.get(str(i + 1), report.get("expected_value", 0.7))))
+                for i, obj in enumerate(objectives)
+            ]
         return [float(value) for value in values]
     default = float(report.get("expected_value", 0.7))
     return [float(obj.get("expected_value", obj.get("expected_attainment", default))) for obj in objectives]
-
-
-def merged_report_metadata(config: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any]:
-    return {**config.get("report", {}), **metadata.get("report", {}), **metadata}
 
 
 def expected_institution(config: dict[str, Any], report: dict[str, Any]) -> str:
@@ -209,6 +239,16 @@ def expected_assessment_other(report: dict[str, Any]) -> str:
     return match.group(1).strip() if match else ""
 
 
+def resolve_overall_method(config: dict[str, Any], check: dict[str, Any]) -> str:
+    raw = (
+        check.get("overall_method")
+        or check.get("grade_summary", {}).get("overall_method")
+        or config.get("overall_method")
+        or "min"
+    )
+    return str(raw).strip().lower()
+
+
 def verify_report(
     docx_path: Path,
     *,
@@ -217,6 +257,7 @@ def verify_report(
     metadata: dict[str, Any],
     template_manifest: dict[str, Any] | None,
     detail_image: Path | None,
+    enforce_explicit_institution: bool = DEFAULT_ENFORCE_EXPLICIT_INSTITUTION,
 ) -> dict[str, Any]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -231,11 +272,12 @@ def verify_report(
     full_text = collect_text(doc)
     report = merged_report_metadata(config, metadata)
     template_manifest = template_manifest or {}
+    overall_method = resolve_overall_method(config, check)
 
     section_setups = [section_tuple(section) for section in doc.sections]
     wanted_sections = expected_section_setups(template_manifest)
     if section_setups != wanted_sections:
-        errors.append("section page setup changed; report no longer fully replicates the source layout")
+        errors.append("section page setup changed; report no longer replicates the template layout")
 
     wanted_cols = expected_table_cols(template_manifest)
     if len(doc.tables) != len(wanted_cols):
@@ -251,13 +293,20 @@ def verify_report(
     elif (chart_shapes[0].width, chart_shapes[0].height) != expected_chart_size(template_manifest):
         errors.append("Word chart object size changed")
 
-    if document_xml.count("<w:drawing>") < 2:
-        errors.append("report must keep both the chart drawing and the detail-sheet image drawing")
-    if document_xml.count("c:chart") != 1:
-        errors.append("report must contain exactly one chart reference")
-    if document_xml.count("a:blip") < 1:
+    doc_root = etree.fromstring(document_xml.encode("utf-8"))
+    drawing_count = len(doc_root.xpath(".//w:drawing", namespaces=NS))
+    chart_ref_count = len(doc_root.xpath(".//c:chart", namespaces=NS))
+    image_ref_count = len(doc_root.xpath(".//a:blip", namespaces=NS))
+
+    has_detail_slot = bool(template_manifest.get("has_detail_image_slot", False))
+    expected_min_drawings = 2 if has_detail_slot else 1
+    if drawing_count < expected_min_drawings:
+        errors.append(f"expected at least {expected_min_drawings} drawing(s), got {drawing_count}")
+    if chart_ref_count != 1:
+        errors.append(f"report must contain exactly one chart reference, got {chart_ref_count}")
+    if has_detail_slot and image_ref_count < 1:
         errors.append("detail-sheet image reference is missing")
-    if "TargetMode=\"External\"" in chart_rels or "oleObject" in chart_rels or "<c:externalData" in chart_xml:
+    if 'TargetMode="External"' in chart_rels or "oleObject" in chart_rels or "<c:externalData" in chart_xml:
         errors.append("chart still contains an external Excel/OLE link")
 
     placeholders = re.findall(r"【[^】]+】", document_xml)
@@ -276,51 +325,53 @@ def verify_report(
         errors.append("course name is missing from report text")
 
     institution = expected_institution(config, report)
-    title_text = doc.paragraphs[0].text if doc.paragraphs else ""
-    expected_title = f"{institution}课程目标达成评价报告" if institution else "课程目标达成评价报告"
-    if expected_title not in title_text:
-        errors.append(f"report title mismatch: expected {expected_title!r}, got {title_text!r}")
-    for fixed_name in FIXED_INSTITUTION_STRINGS:
-        if fixed_name in full_text and fixed_name != institution:
-            errors.append(f"report still contains fixed institution name not provided by metadata: {fixed_name}")
+    title_para = next((p for p in doc.paragraphs if "课程目标达成评价报告" in p.text), doc.paragraphs[0] if doc.paragraphs else None)
+    title_text = title_para.text.strip() if title_para is not None else ""
+    if enforce_explicit_institution:
+        expected_title = (
+            str(report["report_title"]).strip()
+            if report.get("report_title")
+            else (f"{institution}课程目标达成评价报告" if institution else "课程目标达成评价报告")
+        )
+        if title_text != expected_title:
+            errors.append(f"report title mismatch: expected {expected_title!r}, got {title_text!r}")
+        pass
+    elif "课程目标达成评价报告" not in title_text:
+        errors.append(f"report title is missing or malformed: {title_text!r}")
 
     term = str(course.get("term", "")).strip()
     term_match = re.match(r"(\d{4})\D+(\d{4})\D*([12一二])?", term)
-    term_paragraph = doc.paragraphs[1] if len(doc.paragraphs) > 1 else next((para for para in doc.paragraphs if "学年第" in para.text), None)
+    term_paragraph = next((para for para in doc.paragraphs if "学年第" in para.text and "学期" in para.text), None)
     if term_match and term_paragraph is not None:
         start, end, semester = term_match.groups()
-        expected_underlined = [f"{start[:2]} {start[2:]}", f"{end[:2]} {end[2:]}", semester_cn(semester or course.get("semester", ""))]
-        for value in expected_underlined:
+        sem_cn = semester_cn(semester or course.get("semester", ""))
+        for value in [start[2:], end[2:], sem_cn]:
             if value and not any(value in run.text and is_underlined(run) for run in term_paragraph.runs):
-                errors.append(f"term field is not underlined: {value}")
-        start_end_text = f"{start[:2]} {start[2:]}  — {end[:2]} {end[2:]}"
-        if not any(start_end_text in run.text and is_underlined(run) for run in term_paragraph.runs):
-            errors.append("term start/end underline must be continuous across the separator")
-        full_term_text = f"{start[:2]} {start[2:]}  — {end[:2]} {end[2:]}    学年第 {semester_cn(semester or course.get('semester', ''))}  学期"
-        if not any(full_term_text in run.text and is_underlined(run) for run in term_paragraph.runs):
-            errors.append("term line must be one continuous underline run including 学年第 and 学期")
+                errors.append(f"term fill field is not underlined: {value}")
 
     for idx, objective in enumerate(objectives, start=1):
-        label = f"课程目标 {idx}"
-        compact_label = f"课程目标{idx}"
-        if label not in full_text and compact_label not in full_text:
+        label = f"课程目标{idx}"
+        spaced_label = f"课程目标 {idx}"
+        if label not in full_text and spaced_label not in full_text:
             errors.append(f"{label} is missing from report text")
         evidence = objective.get("evidence", [])
-        assigned_total = sum(float(item.get("assigned_points", 0)) for item in evidence)
-        expected_total = float(objective.get("target_weight", 0)) * 100
-        if abs(assigned_total - expected_total) > 1e-6:
-            errors.append(
-                f"{label} assigned points mismatch: evidence sum {assigned_total:.4f}, target weight points {expected_total:.4f}"
+        weight_sum = sum(float(item.get("evidence_weight", 0)) for item in evidence)
+        if abs(weight_sum - 1.0) > 1e-6:
+            errors.append(f"{label} evidence weights sum to {weight_sum:.6f}, not 1.0")
+        if overall_method == "weighted":
+            assigned_total = sum(
+                float(item["assigned_points"])
+                if item.get("assigned_points") is not None
+                else float(item.get("evidence_weight", 0)) * float(item.get("target_score", 0))
+                for item in evidence
             )
-        for item in evidence:
-            assigned = float(item.get("assigned_points", 0))
-            target_score = float(item.get("target_score", expected_total))
-            evidence_weight = float(item.get("evidence_weight", 0))
-            if abs(evidence_weight * target_score - assigned) > 1e-4:
+            expected_total = float(objective.get("target_weight", 0)) * 100
+            if abs(assigned_total - expected_total) > 1e-4:
                 errors.append(
-                    f"{label} evidence weight mismatch for {item.get('label', item.get('id', '评价依据'))}: "
-                    f"{evidence_weight:.4f}×{target_score:.4f}!={assigned:.4f}"
+                    f"{label} assigned points mismatch: evidence sum {assigned_total:.4f}, target weight points {expected_total:.4f}"
                 )
+        for item in evidence:
+            evidence_weight = float(item.get("evidence_weight", 0))
             if objective.get("integer_weight_trial") or config.get("prefer_integer_evidence_weights"):
                 percent_value = evidence_weight * 100
                 if abs(percent_value - round(percent_value)) > 1e-6:
@@ -330,7 +381,7 @@ def verify_report(
                     )
 
     category = str(report.get("course_category", "")).strip()
-    category_paragraph = next((para for para in doc.paragraphs if "课程类别" in para.text), None)
+    category_paragraph = next((para for para in doc.paragraphs if para.text.strip().startswith("课程类别")), None)
     if category:
         if category_paragraph is None:
             errors.append("course category paragraph is missing")
@@ -339,17 +390,11 @@ def verify_report(
             expected_marked = f"{category}（√）"
             if expected_marked not in category_paragraph.text:
                 errors.append(f"selected course category mark is missing: {expected_marked}")
-            for option in category_options:
-                option_runs = [run for run in category_paragraph.runs if option in run.text]
-                if not option_runs:
-                    errors.append(f"course category option is missing: {option}")
-                elif not any(is_underlined(run) for run in option_runs):
-                    errors.append(f"course category option is not underlined: {option}")
             if not any(
                 all(option in run.text for option in category_options) and is_underlined(run)
                 for run in category_paragraph.runs
             ):
-                errors.append("course category underline must be continuous across all options and spaces")
+                errors.append("course category underline must be continuous across all options")
 
     if len(doc.tables) >= 1:
         assessment_runs = [run for para in doc.tables[0].cell(3, 1).paragraphs for run in para.runs]
@@ -359,6 +404,8 @@ def verify_report(
                 errors.append(f"assessment form fill text is not underlined: {assessment_other}")
             if any("其他（√）" in run.text and is_underlined(run) for run in assessment_runs):
                 errors.append("assessment form option marker should not be underlined: 其他（√）")
+        if any("符合的打√" in run.text and is_underlined(run) for run in assessment_runs):
+            errors.append("assessment form note line should not be underlined")
 
     attainment_heading = next((para for para in doc.paragraphs if para.text.strip() == "四、课程目标达成评价结果"), None)
     attainment_caption = next((para for para in doc.paragraphs if para.text.strip() == "课程考核成绩评价结果"), None)
@@ -393,9 +440,12 @@ def verify_report(
     for term in forbidden_evidence_terms:
         if term in full_text:
             errors.append(f"report evidence wording still contains forbidden process term: {term}")
+    active_obj_ids = {str(obj.get("id", "")) for obj in objectives}
     evidence_sources = report.get("evidence_sources", {})
     if isinstance(evidence_sources, dict):
         for objective_id, lines in evidence_sources.items():
+            if active_obj_ids and str(objective_id) not in active_obj_ids:
+                continue
             for line in lines if isinstance(lines, list) else [lines]:
                 if str(line) and str(line) not in full_text:
                     errors.append(f"evidence source text is missing from report for {objective_id}: {line}")
@@ -405,12 +455,16 @@ def verify_report(
     grade_summary = check.get("grade_summary", {})
     objective_summary = grade_summary.get("objectives", {})
     overall = grade_summary.get("overall_attainment")
-    if overall is not None and fmt(float(overall), 4) not in full_text:
-        warnings.append("overall attainment value is not shown with 4 decimals in report text")
+    if overall is not None and fmt3(float(overall)) not in full_text:
+        errors.append(f"overall attainment value ({fmt3(float(overall))}) is missing from report text")
 
     series = chart_series(docx_path) if "word/charts/chart1.xml" in texts else {}
-    expected_categories = [str(obj.get("id", f"M{idx}")) for idx, obj in enumerate(objectives, start=1)]
-    expected_attainments = [fmt(float(objective_summary[obj["id"]]["objective_attainment"]), 2) for obj in objectives if obj.get("id") in objective_summary]
+    expected_categories = [f"课程目标{idx}" for idx in range(1, len(objectives) + 1)]
+    expected_attainments = [
+        fmt3(float(objective_summary[obj["id"]]["objective_attainment"]))
+        for obj in objectives
+        if obj.get("id") in objective_summary
+    ]
     expected_thresholds = [fmt(value, 2) for value in expected_values(config, metadata)]
     if series.get("达成度:categories") != expected_categories:
         errors.append(f"chart categories mismatch: expected {expected_categories}, got {series.get('达成度:categories')}")
@@ -421,9 +475,10 @@ def verify_report(
 
     if len(doc.tables) == 6 and objectives:
         expected_evidence_rows = sum(len(obj.get("evidence", [])) for obj in objectives)
+        t2_header_rows = 2 if table_cols(doc.tables[2]) >= 13 else 1
         row_expectations = {
             "objective_method_rows": len(objectives) + 1,
-            "task_distribution_rows": len(objectives) + 2,
+            "task_distribution_rows": len(objectives) + t2_header_rows + 1,
             "attainment_result_rows": expected_evidence_rows + 2,
             "analysis_rows": len(objectives) + 1,
         }
@@ -433,32 +488,27 @@ def verify_report(
             "attainment_result_rows": len(doc.tables[3].rows),
             "analysis_rows": len(doc.tables[4].rows),
         }
-        for key, expected in row_expectations.items():
-            if actual_rows[key] != expected:
-                errors.append(f"{key} mismatch: expected {expected}, got {actual_rows[key]}")
+        for key, expected_count in row_expectations.items():
+            if actual_rows[key] != expected_count:
+                errors.append(f"{key} mismatch: expected {expected_count}, got {actual_rows[key]}")
 
         attainment_table = doc.tables[3]
         row_idx = 1
         for obj_idx, objective in enumerate(objectives, start=1):
             target_label = f"课程目标{obj_idx}"
-            assigned = [compact(float(item.get("assigned_points", 0))) for item in objective.get("evidence", [])]
-            assigned_text = f"{'+'.join(assigned)}={compact(sum(float(item.get('assigned_points', 0)) for item in objective.get('evidence', [])))}"
-            block_text = []
             formula_text = []
             for evidence in objective.get("evidence", []):
                 row = attainment_table.rows[row_idx]
                 target_text = row.cells[0].text
-                block_text.append(target_text)
-                formula_text.append(target_text)
                 formula_text.append(row.cells[7].text)
                 evidence_label = str(evidence.get("label", evidence.get("id", "")))
                 if target_label not in target_text:
                     errors.append(f"attainment row {row_idx + 1} belongs to wrong objective: expected {target_label}, got {target_text!r}")
+                if overall_method == "min" and "/100=" in target_text:
+                    errors.append(f"attainment row {row_idx + 1} should not display target weight formula in 2026 min mode")
                 if evidence_label and evidence_label not in row.cells[2].text:
                     errors.append(f"attainment row {row_idx + 1} evidence mismatch: expected {evidence_label}")
                 row_idx += 1
-            if assigned_text not in "\n".join(block_text):
-                errors.append(f"{target_label} formula does not show syllabus/approval assigned-points sum: {assigned_text}")
             joined_formula_text = "\n".join(formula_text)
             for evidence in objective.get("evidence", []):
                 weight = float(evidence.get("evidence_weight", 0))
@@ -473,7 +523,38 @@ def verify_report(
                     if redundant_term in joined_formula_text:
                         errors.append(f"{target_label} integer percentage should not keep two decimals: {redundant_term}")
 
-    if detail_image is not None:
+        last_row_text = attainment_table.rows[-1].cells[0].text
+        if overall_method == "min":
+            if "木桶理论" not in last_row_text:
+                errors.append(f"table 4 summary row must state 木桶理论 in min mode, got {last_row_text!r}")
+        else:
+            if "目标权重×目标达成评价值之和" not in last_row_text:
+                errors.append(f"table 4 summary row must state weighted formula in weighted mode, got {last_row_text!r}")
+
+        # Verify Table 0 (任课教师 col 5), Table 4 (inline, not floating), and Table 5 (fixed 2-col proportions & concise col 0)
+        t0_grid = doc.tables[0]._tbl.xpath("./w:tblGrid/w:gridCol/@w:w")
+        if len(t0_grid) == 8 and int(t0_grid[5]) < 1360:
+            errors.append(f"table 1 col 6 ('任课教师') width is too narrow ({t0_grid[5]} dxa < 1360); may wrap '师' onto a new line")
+        if doc.tables[4]._tbl.find("./w:tblPr/w:tblpPr", NS) is not None:
+            errors.append("table 5 (评价分析) must be inline, not floating (<w:tblpPr> causes overlap/deformation)")
+        t5_pr = doc.tables[5]._tbl.find("./w:tblPr", NS)
+        t5_layout = t5_pr.xpath("./w:tblLayout/@w:type") if t5_pr is not None else []
+        if t5_layout != ["fixed"]:
+            errors.append(f"table 6 (上一次考核改进措施及效果) must use fixed table layout, got {t5_layout}")
+        for r_i in range(0, len(doc.tables[5].rows), 2):
+            prob_text = doc.tables[5].rows[r_i].cells[0].text.strip()
+            if len(prob_text) > 24:
+                warnings.append(
+                    f"table 6 row {r_i + 1} problem summary is long ({len(prob_text)} chars > 24); "
+                    "keep left-column problem title concise (8-18 chars) to avoid stretching the narrow column"
+                )
+        if not report.get("previous_improvements"):
+            warnings.append(
+                "previous_improvements is not explicitly provided in metadata; "
+                "ensure formal reports use truthful course-specific previous-assessment issues and measures"
+            )
+
+    if detail_image is not None and has_detail_slot:
         if not detail_image.exists():
             errors.append(f"detail image does not exist: {detail_image}")
         else:
@@ -484,20 +565,17 @@ def verify_report(
 
     return {
         "report": str(docx_path),
+        "overall_method": overall_method,
         "ok": not errors,
         "errors": errors,
         "warnings": warnings,
         "sections": len(doc.sections),
         "tables": [{"rows": len(table.rows), "cols": table_cols(table)} for table in doc.tables],
         "chart_count": len(chart_shapes),
-        "drawing_count": document_xml.count("<w:drawing>"),
-        "image_reference_count": document_xml.count("a:blip"),
+        "drawing_count": drawing_count,
+        "image_reference_count": image_ref_count,
         "chart_series": series,
     }
-
-
-def fmt(value: float, digits: int = 2) -> str:
-    return f"{float(value):.{digits}f}"
 
 
 def main() -> None:
@@ -507,16 +585,21 @@ def main() -> None:
     parser.add_argument("--check-json", required=True, type=Path, help="attainment_check.json")
     parser.add_argument("--metadata", type=Path, help="optional metadata JSON used during rendering")
     parser.add_argument("--template-manifest", type=Path, help="optional template manifest used to validate custom school templates")
-    parser.add_argument("--detail-image", type=Path, help="detail sheet image expected to be embedded")
+    parser.add_argument("--detail-image", type=Path, help="optional detail sheet image (only verified for legacy 4-section templates)")
     args = parser.parse_args()
+
+    manifest_path = args.template_manifest
+    if manifest_path is None and DEFAULT_MANIFEST.exists():
+        manifest_path = DEFAULT_MANIFEST
 
     result = verify_report(
         args.report,
         config=load_json(args.config),
         check=load_json(args.check_json),
         metadata=load_json(args.metadata),
-        template_manifest=load_json(args.template_manifest),
+        template_manifest=load_json(manifest_path),
         detail_image=args.detail_image,
+        enforce_explicit_institution=DEFAULT_ENFORCE_EXPLICIT_INSTITUTION,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if not result["ok"]:

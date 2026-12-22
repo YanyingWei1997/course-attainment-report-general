@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Validate course objective attainment configuration and optionally calculate CSV grades."""
+"""Validate course objective attainment configuration and optionally calculate CSV grades.
+
+Supports both:
+- ``min`` (2026 default, 木桶理论): overall attainment = min(objective attainments),
+  requiring only per-objective evidence weights to sum to 1.0 (100%) and positive target scores.
+- ``weighted`` (legacy mode): overall attainment = sum(objective_attainment * target_weight),
+  enforcing full cross-objective balancing (sum(target_weight) = 1.0, assigned_points = target_weight * 100,
+  all assigned_points sum = 100).
+"""
 
 from __future__ import annotations
 
@@ -10,6 +18,9 @@ import math
 from pathlib import Path
 from statistics import mean
 from typing import Any
+
+
+VALID_OVERALL_METHODS = {"min", "weighted"}
 
 
 def parse_number(value: Any, field: str) -> float:
@@ -39,6 +50,14 @@ def load_config(path: Path) -> dict[str, Any]:
         return json.load(f)
 
 
+def resolve_overall_method(config: dict[str, Any], override: str | None = None) -> str:
+    raw = override if override is not None else config.get("overall_method", "min")
+    method = str(raw or "min").strip().lower()
+    if method not in VALID_OVERALL_METHODS:
+        raise ValueError(f"unsupported overall_method {method!r}; expected one of {sorted(VALID_OVERALL_METHODS)}")
+    return method
+
+
 def complete_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
     item = dict(evidence)
     weight = normalize_weight(item["evidence_weight"], f"{item.get('id', '')}.evidence_weight")
@@ -51,6 +70,8 @@ def complete_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"{item.get('id', item.get('label', 'evidence'))}: target_score or assigned_points is required")
 
     if target_score is None:
+        if weight <= 0:
+            raise ValueError(f"{item.get('id', item.get('label', 'evidence'))}: evidence_weight must be > 0")
         item["target_score"] = parse_number(assigned_points, "assigned_points") / weight
     else:
         item["target_score"] = parse_number(target_score, "target_score")
@@ -64,45 +85,97 @@ def complete_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
-def validate_config(config: dict[str, Any], tolerance: float) -> tuple[list[dict[str, Any]], list[str]]:
+def validate_config(
+    config: dict[str, Any],
+    tolerance: float,
+    *,
+    overall_method: str | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    method = resolve_overall_method(config, overall_method)
     warnings: list[str] = []
     summaries: list[dict[str, Any]] = []
     objective_weight_sum = 0.0
     total_points = 0.0
 
-    for obj in config.get("objectives", []):
-        obj_id = str(obj.get("id", "M?"))
-        target_weight = normalize_weight(obj["target_weight"], f"{obj_id}.target_weight")
-        objective_weight_sum += target_weight
-        expected_points = parse_number(obj.get("expected_points", target_weight * 100), f"{obj_id}.expected_points")
+    objectives = config.get("objectives", [])
+    if not objectives:
+        warnings.append("config has no objectives")
+        return summaries, warnings
 
-        completed = [complete_evidence(e) for e in obj.get("evidence", [])]
+    for obj in objectives:
+        obj_id = str(obj.get("id", "M?"))
+        raw_target_weight = obj.get("target_weight")
+        if raw_target_weight is not None and str(raw_target_weight).strip() != "":
+            target_weight: float | None = normalize_weight(raw_target_weight, f"{obj_id}.target_weight")
+            objective_weight_sum += target_weight
+        else:
+            target_weight = None
+            if method == "weighted":
+                warnings.append(f"{obj_id}: target_weight is required when overall_method='weighted'")
+
+        raw_evidences = obj.get("evidence", [])
+        if not raw_evidences:
+            warnings.append(f"{obj_id}: must contain at least one evidence item")
+
+        completed = [complete_evidence(e) for e in raw_evidences]
         evidence_weight_sum = sum(e["evidence_weight"] for e in completed)
         assigned_sum = sum(e["assigned_points"] for e in completed)
         total_points += assigned_sum
 
         if not close(evidence_weight_sum, 1.0, tolerance):
             warnings.append(f"{obj_id}: evidence weights sum to {evidence_weight_sum:.6f}, not 1.0")
-        if not close(assigned_sum, expected_points, tolerance):
-            warnings.append(f"{obj_id}: assigned points sum to {assigned_sum:.6f}, expected {expected_points:.6f}")
 
-        summaries.append(
-            {
-                "id": obj_id,
-                "name": obj.get("name", ""),
-                "target_weight": target_weight,
-                "expected_points": expected_points,
-                "assigned_points": assigned_sum,
-                "balanced": close(assigned_sum, expected_points, tolerance),
-                "evidence_weight_sum": evidence_weight_sum,
-                "evidence": completed,
-            }
-        )
+        for e in completed:
+            ev_name = e.get("label") or e.get("id") or "evidence"
+            if e["evidence_weight"] <= 0:
+                warnings.append(f"{obj_id}.{ev_name}: evidence_weight must be > 0, got {e['evidence_weight']}")
+            if e["target_score"] <= 0:
+                warnings.append(f"{obj_id}.{ev_name}: target_score must be > 0, got {e['target_score']}")
+            if e["raw_max"] <= 0:
+                warnings.append(f"{obj_id}.{ev_name}: raw_max must be > 0, got {e['raw_max']}")
+            if method == "weighted":
+                expected_assigned = e["evidence_weight"] * e["target_score"]
+                if not close(e["assigned_points"], expected_assigned, max(tolerance, 1e-4)):
+                    warnings.append(
+                        f"{obj_id}.{ev_name}: assigned_points {e['assigned_points']:.6f} != "
+                        f"evidence_weight * target_score ({expected_assigned:.6f})"
+                    )
 
-    if not close(objective_weight_sum, 1.0, tolerance):
-        warnings.append(f"objective weights sum to {objective_weight_sum:.6f}, not 1.0")
-    if not close(total_points, 100.0, tolerance):
-        warnings.append(f"all assigned points sum to {total_points:.6f}, not 100.0")
+        expected_points: float | None = None
+        if obj.get("expected_points") is not None:
+            expected_points = parse_number(obj["expected_points"], f"{obj_id}.expected_points")
+        elif target_weight is not None:
+            expected_points = target_weight * 100.0
+
+        if method == "weighted":
+            expected_val = expected_points if expected_points is not None else 0.0
+            balanced = close(assigned_sum, expected_val, tolerance)
+            if not balanced:
+                warnings.append(f"{obj_id}: assigned points sum to {assigned_sum:.6f}, expected {expected_val:.6f}")
+        else:
+            balanced = close(evidence_weight_sum, 1.0, tolerance)
+
+        summary_item: dict[str, Any] = {
+            "id": obj_id,
+            "name": obj.get("name", ""),
+            "target_weight": target_weight,
+            "expected_points": expected_points,
+            "assigned_points": assigned_sum,
+            "balanced": balanced,
+            "evidence_weight_sum": evidence_weight_sum,
+            "evidence": completed,
+        }
+        if "expected_attainment" in obj:
+            summary_item["expected_attainment"] = obj["expected_attainment"]
+        if "expected_value" in obj:
+            summary_item["expected_value"] = obj["expected_value"]
+        summaries.append(summary_item)
+
+    if method == "weighted":
+        if not close(objective_weight_sum, 1.0, tolerance):
+            warnings.append(f"objective weights sum to {objective_weight_sum:.6f}, not 1.0")
+        if not close(total_points, 100.0, tolerance):
+            warnings.append(f"all assigned points sum to {total_points:.6f}, not 100.0")
 
     return summaries, warnings
 
@@ -120,8 +193,14 @@ def safe_score(row: dict[str, str], column: str, raw_max: float) -> float:
 
 
 def calculate_grades(
-    rows: list[dict[str, str]], summaries: list[dict[str, Any]]
+    rows: list[dict[str, str]],
+    summaries: list[dict[str, Any]],
+    *,
+    overall_method: str = "min",
 ) -> tuple[list[dict[str, Any]], dict[str, Any], list[str]]:
+    if overall_method not in VALID_OVERALL_METHODS:
+        raise ValueError(f"unsupported overall_method {overall_method!r}")
+
     warnings: list[str] = []
     detail_rows: list[dict[str, Any]] = []
     evidence_actuals: dict[tuple[str, str], list[float]] = {}
@@ -136,8 +215,8 @@ def calculate_grades(
 
         for obj in summaries:
             obj_id = obj["id"]
-            assigned_sum = obj["assigned_points"]
             objective_score = 0.0
+            student_attainment = 0.0
 
             for evidence in obj["evidence"]:
                 column = evidence.get("raw_column")
@@ -151,20 +230,21 @@ def calculate_grades(
                     raw_ratio = 0.0
 
                 actual = raw_ratio * evidence["target_score"]
+                ev_attainment = actual / evidence["target_score"] if evidence["target_score"] else 0.0
                 key = (obj_id, str(evidence.get("id", evidence.get("label", column))))
                 evidence_actuals.setdefault(key, []).append(actual)
                 out[f"{obj_id}-{evidence.get('label', column)}实得分"] = round(actual, 6)
                 objective_score += actual * evidence["evidence_weight"]
+                student_attainment += ev_attainment * evidence["evidence_weight"]
 
-            attainment = objective_score / assigned_sum if assigned_sum else 0.0
-            objective_attainments.setdefault(obj_id, []).append(attainment)
+            objective_attainments.setdefault(obj_id, []).append(student_attainment)
             out[f"{obj_id}得分"] = round(objective_score, 6)
-            out[f"{obj_id}达成度"] = round(attainment, 6)
+            out[f"{obj_id}达成度"] = round(student_attainment, 6)
 
         detail_rows.append(out)
 
     objective_summary: dict[str, Any] = {}
-    overall = 0.0
+    weighted_overall = 0.0
     for obj in summaries:
         obj_id = obj["id"]
         evidence_rows = []
@@ -191,9 +271,29 @@ def calculate_grades(
             "student_attainment_average": mean(objective_attainments.get(obj_id, [0.0])),
             "evidence": evidence_rows,
         }
-        overall += objective_attainment * obj["target_weight"]
+        if obj["target_weight"] is not None:
+            weighted_overall += objective_attainment * obj["target_weight"]
 
-    return detail_rows, {"overall_attainment": overall, "objectives": objective_summary}, warnings
+    min_objective_id: str | None = None
+    if summaries:
+        min_obj = min(summaries, key=lambda o: objective_summary[o["id"]]["objective_attainment"])
+        min_objective_id = min_obj["id"]
+        min_overall = objective_summary[min_objective_id]["objective_attainment"]
+    else:
+        min_overall = 0.0
+
+    overall = min_overall if overall_method == "min" else weighted_overall
+
+    return (
+        detail_rows,
+        {
+            "overall_method": overall_method,
+            "overall_attainment": overall,
+            "min_objective_id": min_objective_id,
+            "objectives": objective_summary,
+        },
+        warnings,
+    )
 
 
 def write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -215,22 +315,31 @@ def main() -> None:
     parser.add_argument("config", type=Path, help="JSON config path")
     parser.add_argument("--grades", type=Path, help="Optional CSV grade file")
     parser.add_argument("--out-dir", type=Path, default=Path("attainment_check"))
+    parser.add_argument(
+        "--overall-method",
+        choices=sorted(VALID_OVERALL_METHODS),
+        help="Overall attainment aggregation method (default: config overall_method or 'min')",
+    )
     parser.add_argument("--tolerance", type=float, default=1e-6)
     args = parser.parse_args()
 
     config = load_config(args.config)
-    summaries, warnings = validate_config(config, args.tolerance)
+    overall_method = resolve_overall_method(config, args.overall_method)
+    summaries, warnings = validate_config(config, args.tolerance, overall_method=overall_method)
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
-    output = {
+    output: dict[str, Any] = {
         "course": config.get("course", {}),
+        "overall_method": overall_method,
         "objectives": summaries,
         "warnings": warnings,
     }
 
     if args.grades:
         rows = read_grades(args.grades)
-        detail_rows, grade_summary, grade_warnings = calculate_grades(rows, summaries)
+        detail_rows, grade_summary, grade_warnings = calculate_grades(
+            rows, summaries, overall_method=overall_method
+        )
         warnings.extend(grade_warnings)
         output["grade_summary"] = grade_summary
         output["warnings"] = warnings
@@ -239,7 +348,17 @@ def main() -> None:
     with (args.out_dir / "attainment_check.json").open("w", encoding="utf-8") as f:
         json.dump(output, f, ensure_ascii=False, indent=2)
 
-    print(json.dumps({"warnings": warnings, "output": str(args.out_dir / "attainment_check.json")}, ensure_ascii=False, indent=2))
+    print(
+        json.dumps(
+            {
+                "overall_method": overall_method,
+                "warnings": warnings,
+                "output": str(args.out_dir / "attainment_check.json"),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":

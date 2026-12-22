@@ -4,6 +4,9 @@
 The bundled template contains formulas for manual use. This renderer uses the
 template as the visual/layout base, but writes calculated values directly so the
 delivered workbook does not depend on Excel formula recalculation.
+
+Supports 2026 barrel-theory mode (``overall_method='min'``, default) as well as
+legacy weighted mode (``overall_method='weighted'``).
 """
 
 from __future__ import annotations
@@ -16,14 +19,16 @@ from statistics import mean
 from typing import Any
 
 from openpyxl import load_workbook
+from openpyxl.chart import Reference
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from check_attainment_config import (
+    VALID_OVERALL_METHODS,
     load_config,
-    normalize_weight,
     parse_number,
     read_grades,
+    resolve_overall_method,
     validate_config,
 )
 
@@ -154,7 +159,10 @@ def build_objective_layout(objectives: list[dict[str, Any]], start_col: int = 7)
 
 
 def calculate_student_rows(
-    grade_rows: list[dict[str, str]], objectives: list[dict[str, Any]]
+    grade_rows: list[dict[str, str]],
+    objectives: list[dict[str, Any]],
+    *,
+    overall_method: str = "min",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     student_rows: list[dict[str, Any]] = []
     evidence_actuals: dict[tuple[str, str], list[float]] = {}
@@ -174,8 +182,8 @@ def calculate_student_rows(
 
         for objective in objectives:
             obj_id = objective["id"]
-            assigned_sum = objective["assigned_points"]
             objective_score = 0.0
+            student_attainment = 0.0
             evidence_values = []
 
             for evidence in objective["evidence"]:
@@ -187,23 +195,30 @@ def calculate_student_rows(
                     raise ValueError(f"row {index} {student['学号']} {student['姓名']}: empty score in {raw_column}")
 
                 actual = raw_value / evidence["raw_max"] * evidence["target_score"]
+                ev_attainment = actual / evidence["target_score"] if evidence["target_score"] else 0.0
                 evidence_key = (obj_id, str(evidence.get("id", evidence.get("label", raw_column))))
                 evidence_actuals.setdefault(evidence_key, []).append(actual)
                 evidence_values.append(actual)
                 objective_score += actual * evidence["evidence_weight"]
+                student_attainment += ev_attainment * evidence["evidence_weight"]
 
-            attainment = objective_score / assigned_sum if assigned_sum else 0.0
             objective_scores.setdefault(obj_id, []).append(objective_score)
-            objective_attainments.setdefault(obj_id, []).append(attainment)
+            objective_attainments.setdefault(obj_id, []).append(student_attainment)
             student["_objectives"][obj_id] = {
                 "evidence_values": evidence_values,
                 "score": objective_score,
-                "attainment": attainment,
+                "attainment": student_attainment,
             }
 
         student_rows.append(student)
 
-    summary: dict[str, Any] = {"objectives": {}, "overall_attainment": 0.0}
+    summary: dict[str, Any] = {
+        "overall_method": overall_method,
+        "objectives": {},
+        "overall_attainment": 0.0,
+        "min_objective_id": None,
+    }
+    weighted_overall = 0.0
     for objective in objectives:
         obj_id = objective["id"]
         evidence_summary = []
@@ -229,8 +244,17 @@ def calculate_student_rows(
             "objective_attainment": objective_attainment,
             "evidence": evidence_summary,
         }
-        summary["overall_attainment"] += objective_attainment * objective["target_weight"]
+        if objective.get("target_weight") is not None:
+            weighted_overall += objective_attainment * objective["target_weight"]
 
+    if objectives:
+        min_obj = min(objectives, key=lambda o: summary["objectives"][o["id"]]["objective_attainment"])
+        summary["min_objective_id"] = min_obj["id"]
+        min_overall = summary["objectives"][min_obj["id"]]["objective_attainment"]
+    else:
+        min_overall = 0.0
+
+    summary["overall_attainment"] = min_overall if overall_method == "min" else weighted_overall
     return student_rows, summary
 
 
@@ -242,6 +266,7 @@ def write_main_sheet(
     summary: dict[str, Any],
     *,
     default_expected: float,
+    overall_method: str,
 ) -> dict[str, float]:
     if not objectives:
         raise ValueError("至少需要 1 个课程目标 M，不能生成空目标达成值计算表。")
@@ -287,8 +312,11 @@ def write_main_sheet(
             ws.merge_cells(start_row=2, start_column=evidence_cols[0], end_row=2, end_column=evidence_cols[-1])
         write_cell(ws, 2, evidence_cols[0], f"课程目标{obj_id}", bold=False, fill=fill)
         write_cell(ws, 2, score_col, "目标权重", bold=False, fill=fill)
-        weight_value, weight_format = compact_number(objective["target_weight"], 2)
-        write_cell(ws, 2, attainment_col, weight_value, fill=fill, number_format=weight_format, font_color="FF0000")
+        if objective.get("target_weight") is not None:
+            weight_value, weight_format = compact_number(objective["target_weight"], 2)
+            write_cell(ws, 2, attainment_col, weight_value, fill=fill, number_format=weight_format, font_color="FF0000")
+        else:
+            write_cell(ws, 2, attainment_col, "—", fill=fill)
 
         write_cell(ws, 3, score_col, f"{obj_id}得分", fill=fill)
         write_cell(ws, 3, attainment_col, f"{obj_id}达成度", fill=fill)
@@ -321,7 +349,7 @@ def write_main_sheet(
         write_cell(ws, row_num, 3, student["姓名"])
         for col, key in [(4, "平时成绩"), (5, "期末成绩"), (6, "总评成绩")]:
             value = as_float_or_blank(student.get(key))
-            write_cell(ws, row_num, col, "" if value is None else rounded(value), number_format="0.00")
+            write_cell(ws, row_num, col, "" if value is None else rounded(value, 2), number_format="0.00")
 
         for objective_index, objective in enumerate(objectives):
             obj_id = objective["id"]
@@ -329,9 +357,9 @@ def write_main_sheet(
             obj_values = student["_objectives"][obj_id]
             fill = objective_fill(objective_index)
             for value, col in zip(obj_values["evidence_values"], obj_layout["evidence_cols"]):
-                write_cell(ws, row_num, col, rounded(value), fill=fill, number_format="0.00")
-            write_cell(ws, row_num, obj_layout["score_col"], rounded(obj_values["score"]), fill=fill, number_format="0.00")
-            write_cell(ws, row_num, obj_layout["attainment_col"], rounded(obj_values["attainment"]), fill=fill, number_format="0.00")
+                write_cell(ws, row_num, col, rounded(value, 2), fill=fill, number_format="0.00")
+            write_cell(ws, row_num, obj_layout["score_col"], rounded(obj_values["score"], 2), fill=fill, number_format="0.00")
+            write_cell(ws, row_num, obj_layout["attainment_col"], rounded(obj_values["attainment"], 3), fill=fill, number_format="0.000")
 
     avg_row = data_start + len(student_rows)
     evidence_attainment_row = avg_row + 1
@@ -356,51 +384,64 @@ def write_main_sheet(
     for col, key in plain_cols.items():
         values = [as_float_or_blank(student.get(key)) for student in student_rows]
         values = [v for v in values if v is not None]
-        write_cell(ws, avg_row, col, rounded(mean(values)) if values else "", fill=SUMMARY_FILL, number_format="0.00")
+        write_cell(ws, avg_row, col, rounded(mean(values), 2) if values else "", fill=SUMMARY_FILL, number_format="0.00")
 
     objective_attainment_values: dict[str, float] = {}
+    all_objectives_met = True
     for objective_index, objective in enumerate(objectives):
         obj_id = objective["id"]
         obj_layout = layout[obj_id]
         obj_summary = summary["objectives"][obj_id]
         fill = objective_fill(objective_index)
         for evidence, evidence_info, col in zip(objective["evidence"], obj_summary["evidence"], obj_layout["evidence_cols"]):
-            write_cell(ws, avg_row, col, rounded(evidence_info["average_actual"]), fill=fill, number_format="0.00")
-            write_cell(ws, evidence_attainment_row, col, rounded(evidence_info["attainment"]), fill=fill, number_format="0.00")
-        write_cell(ws, avg_row, obj_layout["score_col"], rounded(obj_summary["score_average"]), fill=fill, number_format="0.00")
+            write_cell(ws, avg_row, col, rounded(evidence_info["average_actual"], 2), fill=fill, number_format="0.00")
+            write_cell(ws, evidence_attainment_row, col, rounded(evidence_info["attainment"], 3), fill=fill, number_format="0.000")
+        write_cell(ws, avg_row, obj_layout["score_col"], rounded(obj_summary["score_average"], 2), fill=fill, number_format="0.00")
         write_cell(
             ws,
             avg_row,
             obj_layout["attainment_col"],
-            rounded(obj_summary["student_attainment_average"]),
+            rounded(obj_summary["student_attainment_average"], 3),
             fill=fill,
-            number_format="0.00",
+            number_format="0.000",
         )
-        expected = parse_number(objective.get("expected_attainment", default_expected), "expected_attainment")
+        expected = parse_number(
+            objective.get("expected_attainment", objective.get("expected_value", default_expected)),
+            "expected_attainment",
+        )
         ws.merge_cells(start_row=expected_row, start_column=obj_layout["start_col"], end_row=expected_row, end_column=obj_layout["score_col"])
         fill_block(ws, expected_row, expected_row, obj_layout["start_col"], obj_layout["score_col"], fill)
-        write_cell(ws, expected_row, obj_layout["start_col"], rounded(expected), fill=fill, number_format="0.00", font_color="FF0000")
+        write_cell(ws, expected_row, obj_layout["start_col"], rounded(expected, 2), fill=fill, number_format="0.00", font_color="FF0000")
         objective_attainment = obj_summary["objective_attainment"]
         objective_attainment_values[obj_id] = objective_attainment
+        if objective_attainment < expected:
+            all_objectives_met = False
         ws.merge_cells(start_row=objective_attainment_row, start_column=obj_layout["start_col"], end_row=objective_attainment_row, end_column=obj_layout["score_col"])
         fill_block(ws, objective_attainment_row, objective_attainment_row, obj_layout["start_col"], obj_layout["score_col"], fill)
-        write_cell(ws, objective_attainment_row, obj_layout["start_col"], rounded(objective_attainment), fill=fill, number_format="0.00")
+        write_cell(ws, objective_attainment_row, obj_layout["start_col"], rounded(objective_attainment, 3), fill=fill, number_format="0.000")
         for row_num in [evidence_attainment_row, expected_row, objective_attainment_row]:
             for col in [obj_layout["attainment_col"]]:
                 write_cell(ws, row_num, col, "", fill=fill)
 
+    overall_label = "总目标达成度（EZ，木桶法）：" if overall_method == "min" else "总目标达成度（EZ）："
+    achieved = (
+        all_objectives_met and summary["overall_attainment"] >= default_expected
+        if overall_method == "min"
+        else summary["overall_attainment"] >= default_expected
+    )
+
     ws.merge_cells(start_row=overall_row, start_column=1, end_row=overall_row, end_column=3)
     write_cell(ws, overall_row, 1, "课程目标达成度阈值（EY）：", fill=SUMMARY_FILL)
     ws.merge_cells(start_row=overall_row, start_column=4, end_row=overall_row, end_column=6)
-    write_cell(ws, overall_row, 4, rounded(default_expected), fill=SUMMARY_FILL, number_format="0.00", font_color="FF0000")
+    write_cell(ws, overall_row, 4, rounded(default_expected, 2), fill=SUMMARY_FILL, number_format="0.00", font_color="FF0000")
     ws.merge_cells(start_row=overall_row, start_column=7, end_row=overall_row, end_column=9)
-    write_cell(ws, overall_row, 7, "总目标达成度（EZ）：", fill=SUMMARY_FILL)
+    write_cell(ws, overall_row, 7, overall_label, fill=SUMMARY_FILL)
     ws.merge_cells(start_row=overall_row, start_column=10, end_row=overall_row, end_column=12)
-    write_cell(ws, overall_row, 10, rounded(summary["overall_attainment"]), fill=SUMMARY_FILL, number_format="0.00")
+    write_cell(ws, overall_row, 10, rounded(summary["overall_attainment"], 3), fill=SUMMARY_FILL, number_format="0.000")
     ws.merge_cells(start_row=overall_row, start_column=13, end_row=overall_row, end_column=15)
     write_cell(ws, overall_row, 13, "课程目标是否达成：", fill=SUMMARY_FILL)
     ws.merge_cells(start_row=overall_row, start_column=16, end_row=overall_row, end_column=last_col)
-    write_cell(ws, overall_row, 16, "是" if summary["overall_attainment"] >= default_expected else "否", fill=SUMMARY_FILL)
+    write_cell(ws, overall_row, 16, "是" if achieved else "否", fill=SUMMARY_FILL)
 
     style_range(ws, 1, overall_row, 1, last_col)
     ws.freeze_panes = "A8"
@@ -436,23 +477,39 @@ def write_chart_sheet(ws, objectives: list[dict[str, Any]], objective_attainment
     headers = ["课程目标", "达成度", "期望值"]
     for col, header in enumerate(headers, start=1):
         write_cell(ws, 1, col, header, bold=True, fill=HEADER_FILL)
-    for row_num, objective in enumerate(objectives, start=2):
-        write_cell(ws, row_num, 1, objective["id"])
-        write_cell(ws, row_num, 2, rounded(objective_attainments[objective["id"]]), number_format="0.00")
+    for idx, objective in enumerate(objectives, start=1):
+        row_num = idx + 1
+        write_cell(ws, row_num, 1, f"课程目标{idx}")
+        write_cell(ws, row_num, 2, rounded(objective_attainments[objective["id"]], 3), number_format="0.000")
         write_cell(
             ws,
             row_num,
             3,
-            rounded(parse_number(objective.get("expected_attainment", default_expected), "expected_attainment")),
+            rounded(
+                parse_number(
+                    objective.get("expected_attainment", objective.get("expected_value", default_expected)),
+                    "expected_attainment",
+                ),
+                2,
+            ),
             number_format="0.00",
         )
     ws.sheet_view.showGridLines = False
-    if ws.max_row > len(objectives) + 1:
-        ws.delete_rows(len(objectives) + 2, ws.max_row - len(objectives) - 1)
+    end_row = len(objectives) + 1
+    if ws.max_row > end_row:
+        ws.delete_rows(end_row + 1, ws.max_row - end_row)
     if ws.max_column > 3:
         ws.delete_cols(4, ws.max_column - 3)
     for col in range(1, 4):
         ws.column_dimensions[get_column_letter(col)].width = 16
+
+    if ws._charts:
+        chart = ws._charts[0]
+        cats = Reference(ws, min_col=1, min_row=2, max_row=end_row)
+        data = Reference(ws, min_col=2, max_col=3, min_row=1, max_row=end_row)
+        chart.series.clear()
+        chart.add_data(data, titles_from_data=True)
+        chart.set_categories(cats)
 
 
 def workbook_has_formulas(path: Path) -> list[tuple[str, str, str]]:
@@ -473,16 +530,22 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path, help="Output xlsx path")
     parser.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE, help="Template xlsx path")
     parser.add_argument("--default-expected", type=float, default=0.7, help="Default expected attainment threshold")
+    parser.add_argument(
+        "--overall-method",
+        choices=sorted(VALID_OVERALL_METHODS),
+        help="Overall attainment aggregation method (default: config overall_method or 'min')",
+    )
     parser.add_argument("--tolerance", type=float, default=1e-6, help="Validation tolerance")
     args = parser.parse_args()
 
     config = load_config(args.config)
-    objectives, warnings = validate_config(config, args.tolerance)
+    overall_method = resolve_overall_method(config, args.overall_method)
+    objectives, warnings = validate_config(config, args.tolerance, overall_method=overall_method)
     if warnings:
-        raise SystemExit("配置未通过配平校验，不能生成正式模板表：\n" + "\n".join(warnings))
+        raise SystemExit("配置未通过校验，不能生成正式模板表：\n" + "\n".join(warnings))
 
     grade_rows = read_grades(args.grades)
-    student_rows, summary = calculate_student_rows(grade_rows, objectives)
+    student_rows, summary = calculate_student_rows(grade_rows, objectives, overall_method=overall_method)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(args.template, args.output)
@@ -503,6 +566,7 @@ def main() -> None:
         student_rows,
         summary,
         default_expected=args.default_expected,
+        overall_method=overall_method,
     )
     write_chart_sheet(wb["绘图"], objectives, objective_attainments, args.default_expected)
 
@@ -514,9 +578,10 @@ def main() -> None:
     print(
         {
             "output": str(args.output),
+            "overall_method": overall_method,
             "student_count": len(student_rows),
             "objective_count": len(objectives),
-            "overall_attainment": round(summary["overall_attainment"], 4),
+            "overall_attainment": round(summary["overall_attainment"], 3),
             "formula_count": 0,
         }
     )

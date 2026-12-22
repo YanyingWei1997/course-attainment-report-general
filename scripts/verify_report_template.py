@@ -11,19 +11,35 @@ from pathlib import Path
 
 from docx import Document
 from docx.enum.shape import WD_INLINE_SHAPE_TYPE
+from lxml import etree
 
 
 SKILL_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TEMPLATE = SKILL_ROOT / "templates" / "课程目标达成评价报告_空模板.docx"
+DEFAULT_MANIFEST = SKILL_ROOT / "references" / "report-template-manifest.json"
+DEFAULT_REQUIRE_GENERIC_TITLE = True
 
-EXPECTED_TABLES = [(6, 8), (4, 4), (5, 9), (10, 8), (4, 4), (4, 2)]
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+CHART_NS = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+NS = {"w": W_NS, "a": A_NS, "c": CHART_NS}
+
+EXPECTED_TABLES = [(6, 8), (4, 4), (6, 13), (11, 8), (4, 4), (4, 2)]
 EXPECTED_SECTION_SETUPS = [
     (6623685, 9359900, 720090, 720090, 720090, 720090),
     (9359900, 6623685, 720090, 720090, 720090, 720090),
     (6623685, 9359900, 720090, 720090, 720090, 720090),
-    (6623685, 9359900, 720090, 720090, 720090, 720090),
 ]
 DISALLOWED_SOURCE_STRINGS = [
+    "附件5",
+    "向量代数",
+    "多元函数",
+    "偏导数",
+    "重积分",
+    "曲线积分",
+    "0.715",
+    "0.632",
+    "0.606",
     "/Users/",
     "file://",
 ]
@@ -92,7 +108,7 @@ def table_shape(table) -> tuple[int, int]:
     return (len(table.rows), max(len(row.cells) for row in table.rows))
 
 
-def scan_zip_text(docx_path: Path) -> tuple[list[dict[str, str]], dict[str, str]]:
+def scan_zip_text(docx_path: Path, disallowed: list[str]) -> tuple[list[dict[str, str]], dict[str, str]]:
     hits: list[dict[str, str]] = []
     texts: dict[str, str] = {}
     with zipfile.ZipFile(docx_path, "r") as zf:
@@ -100,13 +116,18 @@ def scan_zip_text(docx_path: Path) -> tuple[list[dict[str, str]], dict[str, str]
             data = zf.read(name)
             text = data.decode("utf-8", errors="ignore")
             texts[name] = text
-            for term in DISALLOWED_SOURCE_STRINGS:
+            for term in disallowed:
                 if term in text:
                     hits.append({"part": name, "term": term})
     return hits, texts
 
 
-def verify(docx_path: Path, *, manifest: dict[str, object] | None = None) -> dict[str, object]:
+def verify(
+    docx_path: Path,
+    *,
+    manifest: dict[str, object] | None = None,
+    require_generic_title: bool = DEFAULT_REQUIRE_GENERIC_TITLE,
+) -> dict[str, object]:
     if not docx_path.exists():
         raise FileNotFoundError(docx_path)
 
@@ -118,7 +139,7 @@ def verify(docx_path: Path, *, manifest: dict[str, object] | None = None) -> dic
     section_setups = [section_tuple(section) for section in doc.sections]
     wanted_sections = expected_section_setups(manifest)
     if section_setups != wanted_sections:
-        errors.append("section page setup does not match the source-report template")
+        errors.append("section page setup does not match the template manifest")
 
     table_shapes = [table_shape(table) for table in doc.tables]
     wanted_tables = expected_tables(manifest)
@@ -131,20 +152,35 @@ def verify(docx_path: Path, *, manifest: dict[str, object] | None = None) -> dic
     elif (chart_shapes[0].width, chart_shapes[0].height) != expected_chart_size(manifest):
         errors.append("Word chart size changed")
 
-    hits, texts = scan_zip_text(docx_path)
+    if require_generic_title:
+        title_para = next((p for p in doc.paragraphs if "课程目标达成评价报告" in p.text), None)
+        if title_para is None or title_para.text.strip() != "课程目标达成评价报告":
+            errors.append(
+                f"generic template title must be exactly '课程目标达成评价报告', got {title_para.text.strip() if title_para else ''!r}"
+            )
+    hits, texts = scan_zip_text(docx_path, DISALLOWED_SOURCE_STRINGS)
     if hits:
-        errors.append(f"template still contains source-course strings: {hits}")
+        errors.append(f"template still contains source-course or private strings: {hits}")
 
     document_xml = texts.get("word/document.xml", "")
     chart_rels = texts.get("word/charts/_rels/chart1.xml.rels", "")
     chart_xml = texts.get("word/charts/chart1.xml", "")
-    if document_xml.count("<w:drawing>") < 2:
-        errors.append("expected both chart drawing and detail-image drawing to remain")
-    if document_xml.count("c:chart") != 1:
-        errors.append("expected exactly one chart reference in document.xml")
-    if document_xml.count("a:blip") < 1:
+    doc_root = etree.fromstring(document_xml.encode("utf-8"))
+    drawing_count = len(doc_root.xpath(".//w:drawing", namespaces=NS))
+    chart_ref_count = len(doc_root.xpath(".//c:chart", namespaces=NS))
+    image_ref_count = len(doc_root.xpath(".//a:blip", namespaces=NS))
+
+    has_detail_slot = bool(manifest.get("has_detail_image_slot", False))
+    expected_min_drawings = 2 if has_detail_slot else 1
+    if drawing_count < expected_min_drawings:
+        errors.append(f"expected at least {expected_min_drawings} drawing(s), got {drawing_count}")
+    if chart_ref_count != 1:
+        errors.append(f"expected exactly one chart reference in document.xml, got {chart_ref_count}")
+    if has_detail_slot and image_ref_count < 1:
         errors.append("detail-sheet image slot is missing")
-    if "TargetMode=\"External\"" in chart_rels or "oleObject" in chart_rels:
+    if not chart_xml:
+        errors.append("word/charts/chart1.xml is missing")
+    if 'TargetMode="External"' in chart_rels or "oleObject" in chart_rels:
         errors.append("chart still contains an external Excel/OLE link")
     if "<c:externalData" in chart_xml:
         errors.append("chart XML still contains c:externalData")
@@ -156,6 +192,7 @@ def verify(docx_path: Path, *, manifest: dict[str, object] | None = None) -> dic
     return {
         "template": str(docx_path),
         "manifest": str(manifest.get("template", "")) if manifest else "",
+        "template_version": manifest.get("template_version", "2026" if len(doc.sections) == 3 else "legacy"),
         "ok": not errors,
         "errors": errors,
         "warnings": warnings,
@@ -163,8 +200,8 @@ def verify(docx_path: Path, *, manifest: dict[str, object] | None = None) -> dic
         "tables": [{"rows": rows, "cols": cols} for rows, cols in table_shapes],
         "paragraphs": len(doc.paragraphs),
         "chart_count": len(chart_shapes),
-        "drawing_count": document_xml.count("<w:drawing>"),
-        "image_reference_count": document_xml.count("a:blip"),
+        "drawing_count": drawing_count,
+        "image_reference_count": image_ref_count,
         "placeholder_count": placeholder_count,
     }
 
@@ -173,8 +210,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("template", nargs="?", type=Path, default=DEFAULT_TEMPLATE)
     parser.add_argument("--manifest", type=Path, help="optional manifest generated with build_report_template_from_source.py")
+    parser.add_argument("--allow-institution", action="store_true", help="allow fixed institution name when verifying custom school templates")
     args = parser.parse_args()
-    result = verify(args.template, manifest=load_manifest(args.manifest))
+
+    manifest_path = args.manifest
+    if manifest_path is None and args.template.resolve() == DEFAULT_TEMPLATE.resolve() and DEFAULT_MANIFEST.exists():
+        manifest_path = DEFAULT_MANIFEST
+
+    require_generic = DEFAULT_REQUIRE_GENERIC_TITLE and not args.allow_institution and (args.manifest is None)
+    result = verify(args.template, manifest=load_manifest(manifest_path), require_generic_title=require_generic)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if not result["ok"]:
         raise SystemExit(1)
