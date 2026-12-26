@@ -66,6 +66,8 @@ METRIC_LABEL_FILL = PatternFill("solid", fgColor="F5F7FA")
 SUMMARY_HIGHLIGHT_FILL = PatternFill("solid", fgColor="FFF2CC")
 WHITE_FILL = PatternFill("solid", fgColor="FFFFFF")
 
+PEACH_DATA_FILL = PatternFill("solid", fgColor="FCE4D6")
+
 OBJECTIVE_FILLS = [
     PatternFill("solid", fgColor="FCE4D6"),
     PatternFill("solid", fgColor="DDEBF7"),
@@ -797,21 +799,34 @@ def write_result_summary_sheet(
     *,
     objectives: list[dict[str, Any]],
     grade_summary: dict[str, Any] | None,
-    plan: list[dict[str, Any]],
-    obj_summary_rows: dict[str, int],
-    overall_row: int,
+    plan: list[dict[str, Any]] | None,
+    obj_summary_rows: dict[str, int] | None,
+    overall_row: int | None,
     overall_method: str,
     attainment_decimals: int,
     live_formulas: bool,
+    metadata: dict[str, Any] | None = None,
+    standalone: bool = False,
 ) -> None:
-    """Optional 10-column Table 4 sheet matching 四、课程目标达成评价结果（通用版）."""
+    """10-column Table 4 sheet matching 四、课程目标达成评价结果（通用版）.
+
+    When ``standalone=True``, writes self-contained formulas (no cross-sheet links)
+    and exact visual styling (white cols A-C, warm peach #FCE4D6 cols D-J, bold text,
+    bottom SUM=100.0% verification row and 注释1/2) matching the official 2026.12.24 file.
+    """
     att_fmt = attainment_num_fmt(attainment_decimals)
     has_course_share = all(obj.get("course_share_sum") is not None for obj in objectives)
+    report_meta = {**(metadata or {}).get("report", {}), **(metadata or {})}
+    evidence_sources = report_meta.get("evidence_sources") if isinstance(report_meta.get("evidence_sources"), dict) else {}
 
     ws.merge_cells("A1:J1")
-    write_cell(ws, 1, 1, "四、课程目标达成评价结果", bold=True, size=12, fill=TITLE_FILL, align="left")
+    write_cell(ws, 1, 1, "四、课程目标达成评价结果", bold=True, size=11, fill=WHITE_FILL, align="left")
+    ws.row_dimensions[1].height = 20
+
     ws.merge_cells("A2:J2")
-    write_cell(ws, 2, 1, "课程考核成绩评价结果", bold=True, size=11, fill=SUBHEADER_FILL)
+    write_cell(ws, 2, 1, "课程考核成绩评价结果", bold=True, size=10, fill=WHITE_FILL, align="center")
+    apply_border_and_fill(ws, 2, 2, 1, 10, fill=WHITE_FILL)
+    ws.row_dimensions[2].height = 22
 
     headers = [
         "课程目标",
@@ -819,132 +834,207 @@ def write_result_summary_sheet(
         "考核方式",
         "各考核方式占比（%）",
         "该考核方式在课程目标中的权重",
-        "该考核方式自身满分",
+        "该考核方式\n自身满分",
         "该目标在本考核方式中所占的分值",
         "实际平均得分",
-        "该目标在本考核中的达成值\n（实得分/目标分值）",
+        "该考核方式的达成值\n（实得分/目标分值）",
         "课程目标最终达成值\n（各考核方式权重*达成值 之和）",
     ]
     for ci, h in enumerate(headers, start=1):
-        write_cell(ws, 3, ci, h, bold=True, size=10, fill=METRIC_LABEL_FILL)
+        write_cell(ws, 3, ci, h, bold=True, size=9, fill=WHITE_FILL)
     ws.row_dimensions[3].height = 42
 
-    # Build lookup from (obj_id, ev_idx) -> plan item
-    plan_map = {(it["obj_id"], it["ev_idx"]): it for it in plan}
+    plan_map = {(it["obj_id"], it["ev_idx"]): it for it in (plan or [])}
     obj_summary_map = (grade_summary or {}).get("objectives", {})
+    use_cross_sheet = live_formulas and (not standalone) and bool(plan_map)
 
-    r = 4
+    data_start_r = 4
+    r = data_start_r
+    obj_j_refs: list[str] = []
     for obj_idx, obj in enumerate(objectives, start=1):
         obj_id = obj["id"]
         start_r = r
         ev_list = obj["evidence"]
         ev_summaries = obj_summary_map.get(obj_id, {}).get("evidence", [])
-        basis_lines = [
-            f"{i}.{ev.get('source_note') or ev.get('label') or ev.get('id', '评价依据')}"
-            for i, ev in enumerate(ev_list, start=1)
-        ]
-        basis_text = "\n".join(basis_lines)
+        if obj_id in evidence_sources:
+            src_val = evidence_sources[obj_id]
+            basis_text = "\n".join(str(x) for x in src_val) if isinstance(src_val, list) else str(src_val)
+        else:
+            basis_lines = [
+                f"{i}.{ev.get('source_note') or ev.get('label') or ev.get('id', '评价依据')}"
+                for i, ev in enumerate(ev_list, start=1)
+            ]
+            basis_text = "\n".join(basis_lines)
+        end_r = start_r + len(ev_list) - 1
+
         for ev_idx, ev in enumerate(ev_list):
-            p_item = plan_map[(obj_id, ev_idx)]
-            cl = p_item["col_letter"]
             ev_sum = ev_summaries[ev_idx] if ev_idx < len(ev_summaries) else {}
-            write_cell(ws, r, 3, ev.get("label") or ev.get("id") or "", size=10)
+            p_item = plan_map.get((obj_id, ev_idx))
+            cl = p_item["col_letter"] if p_item else None
+
+            write_cell(ws, r, 3, ev.get("label") or ev.get("id") or "", bold=True, size=9, fill=WHITE_FILL)
+
             if has_course_share and ev.get("course_share") is not None:
                 cs = float(ev["course_share"])
                 cs_fmt = percent_num_fmt(cs, decimals=attainment_decimals)
-                val_cs = f"='达成度计算'!{cl}4" if live_formulas else cs
-                write_cell(ws, r, 4, val_cs, size=10, number_format=cs_fmt)
+                val_cs = f"='达成度计算'!{cl}4" if (use_cross_sheet and cl) else cs
+                write_cell(ws, r, 4, val_cs, bold=True, size=9, fill=PEACH_DATA_FILL, number_format=cs_fmt)
             else:
-                write_cell(ws, r, 4, "—", size=10)
+                write_cell(ws, r, 4, "—", bold=True, size=9, fill=PEACH_DATA_FILL)
 
             ew = float(ev["evidence_weight"])
             ew_fmt = percent_num_fmt(ew, decimals=attainment_decimals)
-            write_cell(ws, r, 5, f"='达成度计算'!{cl}5" if live_formulas else ew, size=10, number_format=ew_fmt)
+            if live_formulas and has_course_share:
+                if use_cross_sheet and cl:
+                    ew_val: Any = f"='达成度计算'!{cl}5"
+                else:
+                    ew_val = f"=D{r}/SUM($D${start_r}:$D${end_r})"
+            else:
+                ew_val = ew
+            write_cell(ws, r, 5, ew_val, bold=True, size=9, fill=PEACH_DATA_FILL, number_format=ew_fmt)
 
             amax_v, amax_f = compact_number(float(ev["assessment_max"]), 2)
-            write_cell(ws, r, 6, amax_v, size=10, number_format=amax_f)
+            write_cell(ws, r, 6, amax_v, bold=True, size=9, fill=PEACH_DATA_FILL, number_format=amax_f)
 
             ts_v, ts_f = compact_number(float(ev["target_score"]), 2)
-            write_cell(ws, r, 7, ts_v, size=10, number_format=ts_f)
+            write_cell(ws, r, 7, ts_v, bold=True, size=9, fill=PEACH_DATA_FILL, number_format=ts_f)
 
-            write_cell(
-                ws,
-                r,
-                8,
-                f"='达成度计算'!{cl}8" if live_formulas else rounded(ev_sum.get("average_actual", 0.0), 2),
-                size=10,
-                number_format="0.00",
-            )
-            write_cell(
-                ws,
-                r,
-                9,
-                f"=H{r}/G{r}" if live_formulas else rounded(ev_sum.get("attainment", 0.0), attainment_decimals),
-                size=10,
-                number_format=att_fmt,
-            )
+            avg_val = f"='达成度计算'!{cl}8" if (use_cross_sheet and cl) else rounded(ev_sum.get("average_actual", 0.0), 2)
+            write_cell(ws, r, 8, avg_val, bold=True, size=9, fill=PEACH_DATA_FILL, number_format="0.00")
+
+            att_val = f"=H{r}/G{r}" if live_formulas else rounded(ev_sum.get("attainment", 0.0), attainment_decimals)
+            write_cell(ws, r, 9, att_val, bold=True, size=9, fill=PEACH_DATA_FILL, number_format=att_fmt)
+            ws.row_dimensions[r].height = 24
             r += 1
-        end_r = r - 1
+
         if end_r > start_r:
             ws.merge_cells(start_row=start_r, start_column=1, end_row=end_r, end_column=1)
             ws.merge_cells(start_row=start_r, start_column=2, end_row=end_r, end_column=2)
             ws.merge_cells(start_row=start_r, start_column=10, end_row=end_r, end_column=10)
-            apply_border_and_fill(ws, start_r, end_r, 1, 2)
-            apply_border_and_fill(ws, start_r, end_r, 10, 10)
-        write_cell(ws, start_r, 1, f"课程目标{obj_idx}", bold=True, size=10)
-        write_cell(ws, start_r, 2, basis_text, size=10, align="left")
+            apply_border_and_fill(ws, start_r, end_r, 1, 2, fill=WHITE_FILL)
+            apply_border_and_fill(ws, start_r, end_r, 10, 10, fill=PEACH_DATA_FILL)
+        write_cell(ws, start_r, 1, f"课程目标{obj_idx}", bold=True, size=9, fill=WHITE_FILL)
+        write_cell(ws, start_r, 2, basis_text, bold=True, size=9, fill=WHITE_FILL, align="left")
         if live_formulas:
             j_formula = "=" + "+".join(f"E{rr}*I{rr}" for rr in range(start_r, end_r + 1))
-            write_cell(ws, start_r, 10, j_formula, bold=True, size=10, number_format=att_fmt)
+            write_cell(ws, start_r, 10, j_formula, bold=True, size=9, fill=PEACH_DATA_FILL, number_format=att_fmt)
         else:
             o_att = obj_summary_map.get(obj_id, {}).get("objective_attainment", 0.0)
-            write_cell(ws, start_r, 10, rounded(o_att, attainment_decimals), bold=True, size=10, number_format=att_fmt)
+            write_cell(ws, start_r, 10, rounded(o_att, attainment_decimals), bold=True, size=9, fill=PEACH_DATA_FILL, number_format=att_fmt)
+        obj_j_refs.append(f"J{start_r}")
 
+        # Ensure sufficient total row height for multi-line 评价依据 in Col B
+        est_lines = sum(max(1, (len(line) + 14) // 15) for line in basis_text.split("\n"))
+        needed_h = max(est_lines * 14.5 + 10, len(ev_list) * 24)
+        per_row_h = max(24, round(needed_h / len(ev_list), 1))
+        for rr in range(start_r, end_r + 1):
+            ws.row_dimensions[rr].height = per_row_h
+
+    data_end_r = r - 1
+
+    # Overall attainment summary row
     ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=10)
-    apply_border_and_fill(ws, r, r, 1, 10, fill=SUMMARY_HIGHLIGHT_FILL)
+    apply_border_and_fill(ws, r, r, 1, 10, fill=WHITE_FILL)
     ov_val = (grade_summary or {}).get("overall_attainment", 0.0)
+    fmt_str = "0.000" if attainment_decimals == 3 else "0.00"
+    prefix = (
+        "整体课程目标达成值（按照木桶理论，取达成的最小值）="
+        if overall_method == "min"
+        else "整体课程目标达成值（按目标权重加权求和）="
+    )
     if live_formulas:
-        fmt_str = "0.000" if attainment_decimals == 3 else "0.00"
-        prefix = (
-            "整体课程目标达成值（按照木桶理论，取达成的最小值）="
-            if overall_method == "min"
-            else "整体课程目标达成值（按目标权重加权求和）="
-        )
-        write_cell(ws, r, 1, f'="{prefix}"&TEXT(\'达成度计算\'!C{overall_row},"{fmt_str}")', bold=True, size=10, fill=SUMMARY_HIGHLIGHT_FILL)
+        if use_cross_sheet and overall_row is not None:
+            ov_expr = f"'达成度计算'!C{overall_row}"
+        elif overall_method == "min":
+            ov_expr = f"MIN({','.join(obj_j_refs)})"
+        else:
+            ov_expr = "+".join(f"{ref}*{float(obj['target_weight'])}" for ref, obj in zip(obj_j_refs, objectives))
+        write_cell(ws, r, 1, f'="{prefix}"&TEXT({ov_expr},"{fmt_str}")', bold=True, size=10, fill=WHITE_FILL)
     else:
-        ov_str = f"{float(ov_val):.{attainment_decimals}f}"
-        prefix = (
-            "整体课程目标达成值（按照木桶理论，取达成的最小值）="
-            if overall_method == "min"
-            else "整体课程目标达成值（按目标权重加权求和）="
-        )
-        write_cell(ws, r, 1, f"{prefix}{ov_str}", bold=True, size=10, fill=SUMMARY_HIGHLIGHT_FILL)
+        write_cell(ws, r, 1, f"{prefix}{float(ov_val):.{attainment_decimals}f}", bold=True, size=10, fill=WHITE_FILL)
+    ws.row_dimensions[r].height = 24
 
+    # Verification check row: total course_share == 100.0%
+    check_r = r + 1
+    if has_course_share:
+        c_lbl = ws.cell(check_r, 3, "占比合计校核：")
+        c_lbl.font = Font(name=FONT_FAMILY, size=9, bold=True)
+        c_lbl.alignment = Alignment(horizontal="right", vertical="center")
+        c_sum = ws.cell(check_r, 4, f"=SUM(D{data_start_r}:D{data_end_r})" if live_formulas else 1.0)
+        c_sum.font = Font(name=FONT_FAMILY, size=9, bold=True)
+        c_sum.alignment = Alignment(horizontal="center", vertical="center")
+        c_sum.number_format = "0.0%"
+        ws.row_dimensions[check_r].height = 20
+
+    # Footnotes (注释1/注释2)
     shared_notes = build_shared_assessment_notes(objectives)
-    if shared_notes:
-        note_r = r + 2
-        lines = []
+    custom_note = str(report_meta.get("table4_note") or "").strip()
+    note_lines: list[str] = []
+    if custom_note:
+        note_lines.extend(custom_note.split("\n"))
+    elif shared_notes:
         for idx_n, sn in enumerate(shared_notes, start=1):
             allocs = sn["allocations"]
             obj_nums = "、".join(str(a["objective_index"]) for a in allocs)
             score_parts = "、".join(f"{compact_number(a['target_score'])[0]}分" for a in allocs)
             amax_str = compact_number(sn["assessment_max"])[0]
-            lines.append(
+            note_lines.append(
                 f"注释{idx_n}：{sn['label']}自身满分为{amax_str}分且只有一个总评分，"
                 f"按课程目标{obj_nums}在该考核方式中的占比比例划分分值，分别为{score_parts}，"
                 f"合计为{amax_str}分；因各课程目标共用同一总评分，故其达成值相等。"
             )
+    if note_lines:
+        note_r = check_r + 1
         ws.merge_cells(start_row=note_r, start_column=1, end_row=note_r, end_column=10)
-        write_cell(ws, note_r, 1, "\n".join(lines), size=9, align="left")
-        ws.row_dimensions[note_r].height = 24 * len(lines) + 10
+        ncell = ws.cell(note_r, 1, "\n".join(note_lines))
+        ncell.font = Font(name=FONT_FAMILY, size=9, bold=False)
+        ncell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        ws.row_dimensions[note_r].height = 22 * len(note_lines) + 12
 
-    widths = {1: 12, 2: 34, 3: 18, 4: 13, 5: 15, 6: 13, 7: 15, 8: 13, 9: 16, 10: 22}
+    widths = {1: 10, 2: 30, 3: 18, 4: 13, 5: 16, 6: 12, 7: 15, 8: 12, 9: 17, 10: 20}
     for ci, w in widths.items():
         ws.column_dimensions[get_column_letter(ci)].width = w
+    ws.sheet_view.showGridLines = True
     ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = 0
     ws.sheet_properties.pageSetUpPr.fitToPage = True
+
+
+def save_standalone_result_workbook(
+    output: Path,
+    *,
+    course: dict[str, Any],
+    objectives: list[dict[str, Any]],
+    grade_summary: dict[str, Any] | None,
+    overall_method: str,
+    attainment_decimals: int,
+    live_formulas: bool,
+    metadata: dict[str, Any] | None = None,
+) -> list[tuple[str, str, str]]:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "课程目标达成评价结果"
+    write_result_summary_sheet(
+        ws,
+        objectives=objectives,
+        grade_summary=grade_summary,
+        plan=None,
+        obj_summary_rows=None,
+        overall_row=None,
+        overall_method=overall_method,
+        attainment_decimals=attainment_decimals,
+        live_formulas=live_formulas,
+        metadata=metadata,
+        standalone=True,
+    )
+    course_name = str(course.get("name") or "")
+    wb.properties.title = f"{course_name}四、课程目标达成评价结果"
+    wb.properties.creator = ""
+    wb.properties.lastModifiedBy = ""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(output)
+    return workbook_formulas(output)
 
 
 def workbook_formulas(path: Path) -> list[tuple[str, str, str]]:
@@ -1100,7 +1190,18 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Render 2026.12.24 course attainment Excel workbook.")
     parser.add_argument("config", nargs="?", type=Path, help="Validated config JSON path")
     parser.add_argument("--grades", type=Path, help="Grades CSV path (student list or class summary)")
-    parser.add_argument("--output", required=True, type=Path, help="Output xlsx path")
+    parser.add_argument("--metadata", type=Path, help="Optional report_metadata.json (populates 评价依据 and 注释 in Table-4 Excel)")
+    parser.add_argument("--output", required=True, type=Path, help="Output main calculation xlsx path")
+    parser.add_argument(
+        "--result-output",
+        type=Path,
+        help="Output path for standalone 四、课程目标达成评价结果.xlsx (default: sibling file in --output directory)",
+    )
+    parser.add_argument(
+        "--no-result-workbook",
+        action="store_true",
+        help="Skip generating the standalone 四、课程目标达成评价结果.xlsx file",
+    )
     parser.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE, help="Unused/legacy compatibility option")
     parser.add_argument("--default-expected", type=float, default=0.7, help="Default expected attainment threshold")
     parser.add_argument(
@@ -1127,7 +1228,14 @@ def main() -> None:
     parser.add_argument(
         "--include-result-sheet",
         action="store_true",
-        help="Also include a 3rd sheet '达成评价结果' mirroring the 10-column Table 4",
+        default=True,
+        help="Include '达成评价结果' sheet inside the main workbook (enabled by default)",
+    )
+    parser.add_argument(
+        "--no-result-sheet",
+        action="store_false",
+        dest="include_result_sheet",
+        help="Omit the 3rd '达成评价结果' sheet inside the main workbook",
     )
     parser.add_argument(
         "--build-blank-template",
@@ -1146,6 +1254,7 @@ def main() -> None:
         raise SystemExit("config 和 --grades 为必填参数（除非传入 --build-blank-template）。")
 
     config = load_config(args.config)
+    metadata = json.loads(args.metadata.read_text(encoding="utf-8")) if args.metadata and args.metadata.exists() else {}
     overall_method = resolve_overall_method(config, args.overall_method)
     attainment_decimals = resolve_attainment_decimals(config, args.attainment_decimals)
     objectives, warnings = validate_config(config, args.tolerance, overall_method=overall_method)
@@ -1204,6 +1313,8 @@ def main() -> None:
             overall_method=overall_method,
             attainment_decimals=attainment_decimals,
             live_formulas=live_formulas,
+            metadata=metadata,
+            standalone=False,
         )
 
     course_name = str(config.get("course", {}).get("name") or "")
@@ -1217,10 +1328,30 @@ def main() -> None:
     if args.values_only and formulas:
         raise SystemExit(f"--values-only 模式下输出文件仍包含公式：{formulas[:5]}")
 
+    result_workbook_path: str | None = None
+    result_formula_count = 0
+    if not args.no_result_workbook:
+        res_out = args.result_output or (args.output.parent / "四、课程目标达成评价结果.xlsx")
+        res_formulas = save_standalone_result_workbook(
+            res_out,
+            course=config.get("course", {}),
+            objectives=objectives,
+            grade_summary=grade_summary,
+            overall_method=overall_method,
+            attainment_decimals=attainment_decimals,
+            live_formulas=live_formulas,
+            metadata=metadata,
+        )
+        if args.values_only and res_formulas:
+            raise SystemExit(f"--values-only 模式下独立评价结果表仍包含公式：{res_formulas[:5]}")
+        result_workbook_path = str(res_out)
+        result_formula_count = len(res_formulas)
+
     print(
         json.dumps(
             {
                 "output": str(args.output),
+                "result_workbook": result_workbook_path,
                 "overall_method": overall_method,
                 "grade_mode": grade_mode,
                 "attainment_decimals": attainment_decimals,
@@ -1229,6 +1360,7 @@ def main() -> None:
                 "overall_attainment": round(grade_summary["overall_attainment"], attainment_decimals),
                 "live_formulas": live_formulas,
                 "formula_count": len(formulas),
+                "result_formula_count": result_formula_count,
                 "sheets": wb.sheetnames,
             },
             ensure_ascii=False,

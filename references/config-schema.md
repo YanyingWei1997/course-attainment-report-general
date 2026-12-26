@@ -296,9 +296,10 @@ python scripts/check_attainment_config.py 配置数据/config.json \
   --grades grades.csv \
   --out-dir 校验结果/配平校验
 
-# 2. 生成 2026.12.24 版 Excel 计算表（默认活公式；可加 --values-only 或 --include-result-sheet）
+# 2. 生成 2026.12.24 版双 Excel（主计算表含3表 + 同目录自动生成 四、课程目标达成评价结果.xlsx，默认活公式）
 python scripts/render_attainment_template.py 配置数据/config.json \
   --grades grades.csv \
+  --metadata 配置数据/report_metadata.json \
   --output 计算表/课程目标达成值计算及分数明细.xlsx
 
 # 3. 生成 2026.12.24 版 Word 报告（自动识别 13 列考试表 3 或 9 列任务表 3）
