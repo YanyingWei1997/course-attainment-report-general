@@ -968,22 +968,188 @@ def fill_objective_method_table(doc: Document, objectives: list[dict[str, Any]])
         set_cell_with_bold_prefix(table.cell(idx, 3), "", str(method), align="center", size_pt=10.5)
 
 
+def compute_table3_widths(num_pairs: int, *, mode: str) -> list[int]:
+    """Compute exact fixed column widths totaling 12472 dxa for any number of pairs."""
+    total_w = 12472
+    if mode == "task" and num_pairs == 3:
+        return list(TABLE3_TASK_WIDTHS)
+    base_left = [800, 1800, 640] if mode == "task" else [760, 1180, 680]
+    rem = total_w - sum(base_left)
+    score_w = max(520, min(680, int(rem / (num_pairs * 3))))
+    name_w = (rem - score_w * num_pairs) // num_pairs
+    widths = list(base_left)
+    for i in range(num_pairs):
+        w_n = name_w
+        if i == num_pairs - 1:
+            w_n = total_w - sum(widths) - score_w
+        widths.extend([w_n, score_w])
+    return widths
+
+
+def build_exam_mode_table3_element(
+    col_types: list[str],
+    objectives: list[dict[str, Any]],
+    all_items: list[list[dict[str, Any]]],
+    *,
+    has_typed_items: bool,
+    explicit_types: Any,
+):
+    """Build a dynamic fixed-layout exam-distribution Table 3 for >5 question types."""
+    num_pairs = max(5, len(col_types))
+    widths = compute_table3_widths(num_pairs, mode="exam")
+    total_w = sum(widths)
+
+    tbl = OxmlElement("w:tbl")
+    tbl_pr = OxmlElement("w:tblPr")
+    tbl_w = OxmlElement("w:tblW")
+    tbl_w.set(qn("w:w"), str(total_w))
+    tbl_w.set(qn("w:type"), "dxa")
+    tbl_pr.append(tbl_w)
+    jc = OxmlElement("w:jc")
+    jc.set(qn("w:val"), "center")
+    tbl_pr.append(jc)
+    borders = OxmlElement("w:tblBorders")
+    for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        b = OxmlElement(f"w:{side}")
+        b.set(qn("w:val"), "single")
+        b.set(qn("w:sz"), "4")
+        b.set(qn("w:space"), "0")
+        b.set(qn("w:color"), "000000")
+        borders.append(b)
+    tbl_pr.append(borders)
+    layout = OxmlElement("w:tblLayout")
+    layout.set(qn("w:type"), "fixed")
+    tbl_pr.append(layout)
+    cell_mar = OxmlElement("w:tblCellMar")
+    for side, val in (("top", "40"), ("bottom", "40"), ("left", "50"), ("right", "50")):
+        m = OxmlElement(f"w:{side}")
+        m.set(qn("w:w"), val)
+        m.set(qn("w:type"), "dxa")
+        cell_mar.append(m)
+    tbl_pr.append(cell_mar)
+    tbl.append(tbl_pr)
+
+    tbl_grid = OxmlElement("w:tblGrid")
+    for w in widths:
+        gc = OxmlElement("w:gridCol")
+        gc.set(qn("w:w"), str(w))
+        tbl_grid.append(gc)
+    tbl.append(tbl_grid)
+
+    # Row 0
+    tr0 = OxmlElement("w:tr")
+    tr0_pr = OxmlElement("w:trPr")
+    tr0_pr.append(OxmlElement("w:cantSplit"))
+    tr0_pr.append(OxmlElement("w:tblHeader"))
+    tr0.append(tr0_pr)
+    for ci, lbl in enumerate(["目标", "考核题型", "考分分布"]):
+        tr0.append(make_cell_element(lbl, width_dxa=widths[ci], align="center", size_pt=9.5, bold=True, v_merge="restart"))
+    for p_idx in range(num_pairs):
+        hdr = col_types[p_idx] if p_idx < len(col_types) else ""
+        pw = widths[3 + p_idx * 2] + widths[4 + p_idx * 2]
+        tr0.append(make_cell_element(hdr, width_dxa=pw, align="center", size_pt=9.0, bold=True, grid_span=2))
+    tbl.append(tr0)
+
+    # Row 1
+    tr1 = OxmlElement("w:tr")
+    tr1_pr = OxmlElement("w:trPr")
+    tr1_pr.append(OxmlElement("w:cantSplit"))
+    tr1_pr.append(OxmlElement("w:tblHeader"))
+    tr1.append(tr1_pr)
+    for ci in range(3):
+        tr1.append(make_cell_element("", width_dxa=widths[ci], v_merge="continue"))
+    for p_idx in range(num_pairs):
+        tr1.append(make_cell_element("题号", width_dxa=widths[3 + p_idx * 2], align="center", size_pt=9.0, bold=True))
+        tr1.append(make_cell_element("分值", width_dxa=widths[4 + p_idx * 2], align="center", size_pt=9.0, bold=True))
+    tbl.append(tr1)
+
+    col_totals = [0.0] * num_pairs
+    grand_total = 0.0
+    for obj_idx, (objective, items) in enumerate(zip(objectives, all_items), start=1):
+        slot_q: list[list[str]] = [[] for _ in range(num_pairs)]
+        slot_s: list[float] = [0.0] * num_pairs
+        used_types: list[str] = []
+        if has_typed_items or (isinstance(explicit_types, list) and explicit_types):
+            for it in items:
+                t = it["type"]
+                if t in col_types:
+                    slot = col_types.index(t)
+                else:
+                    continue
+                if t and t not in used_types:
+                    used_types.append(t)
+                if it["question_no"]:
+                    slot_q[slot].append(it["question_no"])
+                slot_s[slot] += it["score"]
+        else:
+            for slot, it in enumerate(items[:num_pairs]):
+                if it["name"] and it["name"] not in used_types:
+                    used_types.append(it["name"])
+                slot_q[slot].append(it["question_no"] or it["name"])
+                slot_s[slot] += it["score"]
+
+        row_score = float(objective["task_score"]) if objective.get("task_score") is not None else sum(slot_s)
+        grand_total += row_score
+        tr = OxmlElement("w:tr")
+        tr_pr = OxmlElement("w:trPr")
+        tr_pr.append(OxmlElement("w:cantSplit"))
+        tr.append(tr_pr)
+        tr.append(make_cell_element(f"课程目标{obj_idx}", width_dxa=widths[0], align="center", size_pt=9.5))
+        tr.append(make_cell_element(table3_task(objective, used_types), width_dxa=widths[1], align="center", size_pt=9.0))
+        tr.append(make_cell_element(compact(row_score), width_dxa=widths[2], align="center", size_pt=9.5))
+        for p_idx in range(num_pairs):
+            if slot_q[p_idx] or slot_s[p_idx] > 0:
+                tr.append(make_cell_element("\n".join(slot_q[p_idx]), width_dxa=widths[3 + p_idx * 2], align="center", size_pt=9.0))
+                tr.append(make_cell_element(compact(slot_s[p_idx]), width_dxa=widths[4 + p_idx * 2], align="center", size_pt=9.0))
+                col_totals[p_idx] += slot_s[p_idx]
+            else:
+                tr.append(make_cell_element("", width_dxa=widths[3 + p_idx * 2], align="center", size_pt=9.0))
+                tr.append(make_cell_element("", width_dxa=widths[4 + p_idx * 2], align="center", size_pt=9.0))
+        tbl.append(tr)
+
+    tr_tot = OxmlElement("w:tr")
+    tr_tot_pr = OxmlElement("w:trPr")
+    tr_tot_pr.append(OxmlElement("w:cantSplit"))
+    tr_tot.append(tr_tot_pr)
+    tr_tot.append(make_cell_element("合计", width_dxa=widths[0] + widths[1], align="center", size_pt=9.5, bold=True, grid_span=2))
+    tr_tot.append(make_cell_element(compact(grand_total), width_dxa=widths[2], align="center", size_pt=9.5, bold=True))
+    for p_idx in range(num_pairs):
+        tr_tot.append(make_cell_element("", width_dxa=widths[3 + p_idx * 2], align="center", size_pt=9.0))
+        tr_tot.append(
+            make_cell_element(
+                compact(col_totals[p_idx]) if col_totals[p_idx] > 0 else "",
+                width_dxa=widths[4 + p_idx * 2],
+                align="center",
+                size_pt=9.5,
+                bold=True,
+            )
+        )
+    tbl.append(tr_tot)
+    return tbl
+
+
 def build_task_mode_table3_element(
     config: dict[str, Any],
     report: dict[str, Any],
     objectives: list[dict[str, Any]],
 ):
-    """Build a fixed-layout 9-column 2026.12.24 task-distribution Table 3 (表3)."""
-    subtask_headers = list(
-        config.get("task_subtask_headers")
-        or report.get("task_subtask_headers")
-        or ["子任务1", "子任务2", "子任务3"]
-    )[:3]
-    while len(subtask_headers) < 3:
+    """Build a fixed-layout 2026.12.24 task-distribution Table 3 (9 cols for <=3 subtasks,
+    expanding dynamically to 3 + 2*K cols when >3 subtasks are supplied)."""
+    explicit_headers = config.get("task_subtask_headers") or report.get("task_subtask_headers") or []
+    all_items = [extract_exam_items(obj) for obj in objectives]
+    max_slot = max(
+        [3, len(explicit_headers)]
+        + [int(it["slot"]) for items in all_items for it in items if it.get("slot") is not None]
+        + [len(items) for items in all_items]
+    )
+    subtask_headers = [str(h).strip() for h in explicit_headers]
+    while len(subtask_headers) < max_slot:
         subtask_headers.append(f"子任务{len(subtask_headers) + 1}")
+    num_slots = len(subtask_headers)
+    widths = compute_table3_widths(num_slots, mode="task")
 
     tbl = OxmlElement("w:tbl")
-    total_w = sum(TABLE3_TASK_WIDTHS)
+    total_w = sum(widths)
 
     tbl_pr = OxmlElement("w:tblPr")
     tbl_w = OxmlElement("w:tblW")
@@ -1006,7 +1172,7 @@ def build_task_mode_table3_element(
     layout.set(qn("w:type"), "fixed")
     tbl_pr.append(layout)
     cell_mar = OxmlElement("w:tblCellMar")
-    for side, val in (("top", "50"), ("bottom", "50"), ("left", "70"), ("right", "70")):
+    for side, val in (("top", "50"), ("bottom", "50"), ("left", "60"), ("right", "60")):
         m = OxmlElement(f"w:{side}")
         m.set(qn("w:w"), val)
         m.set(qn("w:type"), "dxa")
@@ -1015,7 +1181,7 @@ def build_task_mode_table3_element(
     tbl.append(tbl_pr)
 
     tbl_grid = OxmlElement("w:tblGrid")
-    for w in TABLE3_TASK_WIDTHS:
+    for w in widths:
         gc = OxmlElement("w:gridCol")
         gc.set(qn("w:w"), str(w))
         tbl_grid.append(gc)
@@ -1027,12 +1193,12 @@ def build_task_mode_table3_element(
     tr0_pr.append(OxmlElement("w:cantSplit"))
     tr0_pr.append(OxmlElement("w:tblHeader"))
     tr0.append(tr0_pr)
-    tr0.append(make_cell_element("目标", width_dxa=TABLE3_TASK_WIDTHS[0], align="center", size_pt=10.0, bold=True, v_merge="restart"))
-    tr0.append(make_cell_element("考核任务", width_dxa=TABLE3_TASK_WIDTHS[1], align="center", size_pt=10.0, bold=True, v_merge="restart"))
-    tr0.append(make_cell_element("考分分布", width_dxa=TABLE3_TASK_WIDTHS[2], align="center", size_pt=10.0, bold=True, v_merge="restart"))
+    tr0.append(make_cell_element("目标", width_dxa=widths[0], align="center", size_pt=10.0, bold=True, v_merge="restart"))
+    tr0.append(make_cell_element("考核任务", width_dxa=widths[1], align="center", size_pt=10.0, bold=True, v_merge="restart"))
+    tr0.append(make_cell_element("考分分布", width_dxa=widths[2], align="center", size_pt=10.0, bold=True, v_merge="restart"))
     for s_idx, hdr in enumerate(subtask_headers):
-        pair_w = TABLE3_TASK_WIDTHS[3 + s_idx * 2] + TABLE3_TASK_WIDTHS[4 + s_idx * 2]
-        tr0.append(make_cell_element(hdr, width_dxa=pair_w, align="center", size_pt=10.0, bold=True, grid_span=2))
+        pair_w = widths[3 + s_idx * 2] + widths[4 + s_idx * 2]
+        tr0.append(make_cell_element(hdr, width_dxa=pair_w, align="center", size_pt=9.5, bold=True, grid_span=2))
     tbl.append(tr0)
 
     # Row 1: sub-header
@@ -1042,28 +1208,26 @@ def build_task_mode_table3_element(
     tr1_pr.append(OxmlElement("w:tblHeader"))
     tr1.append(tr1_pr)
     for ci in range(3):
-        tr1.append(make_cell_element("", width_dxa=TABLE3_TASK_WIDTHS[ci], v_merge="continue"))
-    sub_labels = [("名称", "分值"), ("题号/名称", "分值"), ("题号/名称", "分值")]
-    for s_idx, (l_name, l_score) in enumerate(sub_labels):
-        tr1.append(make_cell_element(l_name, width_dxa=TABLE3_TASK_WIDTHS[3 + s_idx * 2], align="center", size_pt=9.5, bold=True))
-        tr1.append(make_cell_element(l_score, width_dxa=TABLE3_TASK_WIDTHS[4 + s_idx * 2], align="center", size_pt=9.5, bold=True))
+        tr1.append(make_cell_element("", width_dxa=widths[ci], v_merge="continue"))
+    for s_idx in range(num_slots):
+        l_name = "名称" if s_idx == 0 else "题号/名称"
+        tr1.append(make_cell_element(l_name, width_dxa=widths[3 + s_idx * 2], align="center", size_pt=9.5, bold=True))
+        tr1.append(make_cell_element("分值", width_dxa=widths[4 + s_idx * 2], align="center", size_pt=9.5, bold=True))
     tbl.append(tr1)
 
-    slot_totals = [0.0, 0.0, 0.0]
+    slot_totals = [0.0] * num_slots
     grand_total = 0.0
-    for obj_idx, objective in enumerate(objectives, start=1):
-        items = extract_exam_items(objective)
-        slots_text: list[list[str]] = [[], [], []]
-        slots_score = [0.0, 0.0, 0.0]
+    for obj_idx, (objective, items) in enumerate(zip(objectives, all_items), start=1):
+        slots_text: list[list[str]] = [[] for _ in range(num_slots)]
+        slots_score = [0.0] * num_slots
         next_free = 0
         for it in items:
-            slot_idx: int | None = None
             if it.get("slot") is not None:
-                slot_idx = max(0, min(2, int(it["slot"]) - 1))
+                slot_idx = max(0, min(num_slots - 1, int(it["slot"]) - 1))
             elif it.get("type") in subtask_headers:
                 slot_idx = subtask_headers.index(it["type"])
             else:
-                slot_idx = min(next_free, 2)
+                slot_idx = min(next_free, num_slots - 1)
                 next_free += 1
             desc = it["name"] or it["question_no"] or it["type"]
             if desc:
@@ -1077,23 +1241,23 @@ def build_task_mode_table3_element(
         tr_pr = OxmlElement("w:trPr")
         tr_pr.append(OxmlElement("w:cantSplit"))
         tr.append(tr_pr)
-        tr.append(make_cell_element(f"课程目标{obj_idx}", width_dxa=TABLE3_TASK_WIDTHS[0], align="center", size_pt=10.0))
+        tr.append(make_cell_element(f"课程目标{obj_idx}", width_dxa=widths[0], align="center", size_pt=9.5))
         tr.append(
             make_cell_element(
                 table3_task(objective, for_task_mode=True, obj_idx=obj_idx),
-                width_dxa=TABLE3_TASK_WIDTHS[1],
+                width_dxa=widths[1],
                 align="left",
-                size_pt=9.5,
+                size_pt=9.0,
             )
         )
-        tr.append(make_cell_element(compact(row_score), width_dxa=TABLE3_TASK_WIDTHS[2], align="center", size_pt=10.0))
-        for s_idx in range(3):
+        tr.append(make_cell_element(compact(row_score), width_dxa=widths[2], align="center", size_pt=9.5))
+        for s_idx in range(num_slots):
             txt = "\n".join(slots_text[s_idx])
             sc = compact(slots_score[s_idx]) if slots_score[s_idx] > 0 else ""
             if slots_score[s_idx] > 0:
                 slot_totals[s_idx] += slots_score[s_idx]
-            tr.append(make_cell_element(txt, width_dxa=TABLE3_TASK_WIDTHS[3 + s_idx * 2], align="left", size_pt=9.5))
-            tr.append(make_cell_element(sc, width_dxa=TABLE3_TASK_WIDTHS[4 + s_idx * 2], align="center", size_pt=10.0))
+            tr.append(make_cell_element(txt, width_dxa=widths[3 + s_idx * 2], align="left", size_pt=9.0))
+            tr.append(make_cell_element(sc, width_dxa=widths[4 + s_idx * 2], align="center", size_pt=9.5))
         tbl.append(tr)
 
     # Total row
@@ -1101,16 +1265,16 @@ def build_task_mode_table3_element(
     tr_tot_pr = OxmlElement("w:trPr")
     tr_tot_pr.append(OxmlElement("w:cantSplit"))
     tr_tot.append(tr_tot_pr)
-    tr_tot.append(make_cell_element("合计", width_dxa=TABLE3_TASK_WIDTHS[0] + TABLE3_TASK_WIDTHS[1], align="center", size_pt=10.0, bold=True, grid_span=2))
-    tr_tot.append(make_cell_element(compact(grand_total), width_dxa=TABLE3_TASK_WIDTHS[2], align="center", size_pt=10.0, bold=True))
-    for s_idx in range(3):
-        tr_tot.append(make_cell_element("", width_dxa=TABLE3_TASK_WIDTHS[3 + s_idx * 2], align="center", size_pt=10.0))
+    tr_tot.append(make_cell_element("合计", width_dxa=widths[0] + widths[1], align="center", size_pt=9.5, bold=True, grid_span=2))
+    tr_tot.append(make_cell_element(compact(grand_total), width_dxa=widths[2], align="center", size_pt=9.5, bold=True))
+    for s_idx in range(num_slots):
+        tr_tot.append(make_cell_element("", width_dxa=widths[3 + s_idx * 2], align="center", size_pt=9.5))
         tr_tot.append(
             make_cell_element(
                 compact(slot_totals[s_idx]) if slot_totals[s_idx] > 0 else "",
-                width_dxa=TABLE3_TASK_WIDTHS[4 + s_idx * 2],
+                width_dxa=widths[4 + s_idx * 2],
                 align="center",
-                size_pt=10.0,
+                size_pt=9.5,
                 bold=True,
             )
         )
@@ -1135,7 +1299,6 @@ def fill_task_distribution_table(
             run = sec3_para.add_run("三、课程目标期末考试考核任务分布")
             if rpr is not None:
                 run._r.insert(0, deepcopy(rpr))
-        # Insert centered caption right before Table 2 if missing
         t2_el = doc.tables[2]._tbl
         if not any(p.text.strip() == "课程目标期末考试考核任务分布表" for p in doc.paragraphs):
             cap_p = OxmlElement("w:p")
@@ -1151,30 +1314,40 @@ def fill_task_distribution_table(
         t2_el.getparent().replace(t2_el, new_tbl)
         return
 
-    # Exam mode (13-column layout)
+    # Exam mode: 13 cols for <=5 question types; dynamic 3 + 2*K cols for >5 question types
+    explicit_types = config.get("exam_question_types") or report.get("exam_question_types")
+    all_items = [extract_exam_items(obj) for obj in objectives]
+    has_typed_items = any(it["type"] for items in all_items for it in items)
+
+    col_types: list[str] = []
+    if isinstance(explicit_types, list) and explicit_types:
+        col_types = [str(t).strip() for t in explicit_types if str(t).strip()]
+    if has_typed_items:
+        for items in all_items:
+            for it in items:
+                t = it["type"]
+                if t and t not in col_types:
+                    col_types.append(t)
+    if not col_types:
+        max_subs = max((len(items) for items in all_items), default=0)
+        col_types = [f"考核项目{i + 1}" for i in range(max_subs)]
+
+    if len(col_types) > 5:
+        t2_el = doc.tables[2]._tbl
+        new_tbl = build_exam_mode_table3_element(
+            col_types,
+            objectives,
+            all_items,
+            has_typed_items=has_typed_items,
+            explicit_types=explicit_types,
+        )
+        t2_el.getparent().replace(t2_el, new_tbl)
+        return
+
     table = doc.tables[2]
     max_cols = max(len(r.cells) for r in table.rows)
     if max_cols >= 13:
         ensure_rows_before_summary(table, len(objectives) + 3, header_rows=2)
-
-        explicit_types = config.get("exam_question_types") or report.get("exam_question_types")
-        all_items = [extract_exam_items(obj) for obj in objectives]
-        has_typed_items = any(it["type"] for items in all_items for it in items)
-
-        col_types: list[str] = []
-        if isinstance(explicit_types, list) and explicit_types:
-            col_types = [str(t).strip() for t in explicit_types[:5]]
-        elif has_typed_items:
-            for items in all_items:
-                for it in items:
-                    t = it["type"]
-                    if t and t not in col_types:
-                        col_types.append(t)
-            col_types = col_types[:5]
-        else:
-            max_subs = max((len(items) for items in all_items), default=0)
-            col_types = [f"考核项目{i + 1}" for i in range(min(max_subs, 5))]
-
         for pair_idx in range(5):
             header_label = col_types[pair_idx] if pair_idx < len(col_types) else ""
             set_cell(table, 0, 3 + pair_idx * 2, header_label)
@@ -1192,10 +1365,6 @@ def fill_task_distribution_table(
                     t = it["type"]
                     if t in col_types:
                         slot = col_types.index(t)
-                    elif t and len(col_types) < 5:
-                        col_types.append(t)
-                        slot = len(col_types) - 1
-                        set_cell(table, 0, 3 + slot * 2, t)
                     else:
                         continue
                     if t and t not in used_types:

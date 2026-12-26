@@ -91,11 +91,14 @@ def rounded(value: float | None, digits: int = 2) -> float | None:
     return round(float(value), digits)
 
 
-def compact_number(value: float, digits: int = 2) -> tuple[int | float, str]:
-    rv = round(float(value), digits)
+def compact_number(value: float, digits: int = 2, *, exact: bool = False) -> tuple[int | float, str]:
+    fv = float(value)
+    rv = round(fv, digits)
+    if abs(fv - round(fv)) < 10 ** (-digits - 2):
+        return int(round(fv)), "0"
     if abs(rv - round(rv)) < 10 ** (-digits):
-        return int(round(rv)), "0"
-    return rv, "0." + "0" * digits
+        return (fv if exact else int(round(rv))), "0"
+    return (fv if exact else rv), "0." + "0" * digits
 
 
 def attainment_num_fmt(decimals: int) -> str:
@@ -520,7 +523,7 @@ def write_calculation_sheet(
         if c2 > c1:
             ws.merge_cells(start_row=6, start_column=c1, end_row=6, end_column=c2)
         apply_border_and_fill(ws, 6, 6, c1, c2, fill=WHITE_FILL)
-        val, fmt = compact_number(amax, 2)
+        val, fmt = compact_number(amax, 2, exact=live_formulas)
         write_cell(ws, 6, c1, val, bold=False, size=10, fill=WHITE_FILL, number_format=fmt)
 
     # Map shared_score_key -> first column letter for student data formulas
@@ -576,7 +579,7 @@ def write_calculation_sheet(
             write_cell(ws, 5, col, ew, bold=False, size=10, fill=WHITE_FILL, number_format=ew_fmt)
 
         # Row 7: 该目标在本考核方式中所占的分值
-        t_val, t_fmt = compact_number(float(ev["target_score"]), 2)
+        t_val, t_fmt = compact_number(float(ev["target_score"]), 2, exact=live_formulas)
         write_cell(ws, 7, col, t_val, bold=False, size=10, fill=WHITE_FILL, number_format=t_fmt)
 
         # Row 8: 实际平均得分
@@ -599,15 +602,16 @@ def write_calculation_sheet(
             else:
                 base_avg = f"AVERAGE(${src_cl}${data_start_row}:${src_cl}${data_end_row})"
 
+            raw_max_literal = str(int(round(raw_max))) if abs(raw_max - round(raw_max)) < 1e-6 else f"{raw_max:.12g}"
             if sk and sk in shared_first_col:
-                denom_ref = r6_anchor[col] if abs(raw_max - amax) < 1e-6 else str(compact_number(raw_max, 2)[0])
+                denom_ref = r6_anchor[col] if abs(raw_max - amax) < 1e-6 else raw_max_literal
                 r8_formula = f"={base_avg}*{cl}7/{denom_ref}"
             elif abs(raw_max - t_score) < 1e-6:
                 r8_formula = f"={base_avg}"
             elif abs(raw_max - amax) < 1e-6:
                 r8_formula = f"={base_avg}*{cl}7/{r6_anchor[col]}"
             else:
-                r8_formula = f"={base_avg}*{cl}7/{compact_number(raw_max, 2)[0]}"
+                r8_formula = f"={base_avg}*{cl}7/{raw_max_literal}"
 
             write_cell(ws, 8, col, r8_formula, bold=False, size=10, fill=WHITE_FILL, number_format="0.00")
         else:
@@ -675,10 +679,10 @@ def write_calculation_sheet(
                     if c2 > c1:
                         ws.merge_cells(start_row=r_num, start_column=c1, end_row=r_num, end_column=c2)
                     apply_border_and_fill(ws, r_num, r_num, c1, c2)
-                    write_cell(ws, r_num, c1, rounded(raw_val, 2), size=10, number_format="0.00")
+                    write_cell(ws, r_num, c1, float(raw_val) if live_formulas else rounded(raw_val, 2), size=10, number_format="0.00")
                     written_shared.add(sk)
                 else:
-                    write_cell(ws, r_num, col, rounded(raw_val, 2), size=10, number_format="0.00")
+                    write_cell(ws, r_num, col, float(raw_val) if live_formulas else rounded(raw_val, 2), size=10, number_format="0.00")
     else:
         # Blank template rows
         for offset in range(blank_student_rows):
@@ -707,6 +711,8 @@ def write_calculation_sheet(
     ws.freeze_panes = f"E{data_start_row}"
     ws.sheet_view.showGridLines = True
     row_heights = {1: 24, 2: 36, 3: 22, 4: 22, 5: 22, 6: 22, 7: 22, 8: 22, 9: 24, student_header_row: 24}
+    for extra_r in range(10, student_header_row):
+        row_heights[extra_r] = 22
     for r_num, h in row_heights.items():
         ws.row_dimensions[r_num].height = h
 
@@ -893,13 +899,20 @@ def write_result_summary_sheet(
                 ew_val = ew
             write_cell(ws, r, 5, ew_val, bold=True, size=9, fill=PEACH_DATA_FILL, number_format=ew_fmt)
 
-            amax_v, amax_f = compact_number(float(ev["assessment_max"]), 2)
+            amax_v, amax_f = compact_number(float(ev["assessment_max"]), 2, exact=live_formulas)
             write_cell(ws, r, 6, amax_v, bold=True, size=9, fill=PEACH_DATA_FILL, number_format=amax_f)
 
-            ts_v, ts_f = compact_number(float(ev["target_score"]), 2)
+            ts_v, ts_f = compact_number(float(ev["target_score"]), 2, exact=live_formulas)
             write_cell(ws, r, 7, ts_v, bold=True, size=9, fill=PEACH_DATA_FILL, number_format=ts_f)
 
-            avg_val = f"='达成度计算'!{cl}8" if (use_cross_sheet and cl) else rounded(ev_sum.get("average_actual", 0.0), 2)
+            # Keep full floating-point precision in standalone Col H when live_formulas=True
+            # (formatted visually as 0.00) so =H/G and =E*I+... match 达成度计算 to 15 decimals.
+            if use_cross_sheet and cl:
+                avg_val: Any = f"='达成度计算'!{cl}8"
+            elif live_formulas:
+                avg_val = float(ev_sum.get("average_actual", 0.0))
+            else:
+                avg_val = rounded(ev_sum.get("average_actual", 0.0), 2)
             write_cell(ws, r, 8, avg_val, bold=True, size=9, fill=PEACH_DATA_FILL, number_format="0.00")
 
             att_val = f"=H{r}/G{r}" if live_formulas else rounded(ev_sum.get("attainment", 0.0), attainment_decimals)

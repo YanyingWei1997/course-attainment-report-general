@@ -244,6 +244,15 @@ def validate_config(
         raw_cols = {str(ev.get("raw_column", "")) for _, ev in entries if ev.get("raw_column")}
         if len(raw_cols) > 1:
             warnings.append(f"shared assessment '{skey}' references multiple raw_column names: {sorted(raw_cols)}")
+        groups = {str(ev.get("assessment_group", "")) for _, ev in entries}
+        if len(groups) > 1:
+            primary_group = str(entries[0][1].get("assessment_group", "平时成绩"))
+            for _, ev in entries:
+                ev["assessment_group"] = primary_group
+            warnings.append(
+                f"shared assessment '{skey}' spans multiple assessment_group names {sorted(groups)}; "
+                "set the same assessment_group on all sharing items"
+            )
 
         # Auto-derive missing target_score from course_share ratio when all entries have course_share
         if any(ev["target_score"] is None for _, ev in entries):
@@ -463,34 +472,50 @@ def calculate_grades(
     resolved_mode = detect_grade_mode(rows, grade_mode)
     warnings: list[str] = []
     detail_rows: list[dict[str, Any]] = []
-    evidence_weighted_sums: dict[tuple[str, str], float] = {}
-    evidence_weight_counts: dict[tuple[str, str], float] = {}
-    evidence_raw_weighted_sums: dict[tuple[str, str], float] = {}
+    evidence_weighted_sums: dict[tuple[str, int], float] = {}
+    evidence_weight_counts: dict[tuple[str, int], float] = {}
+    evidence_raw_weighted_sums: dict[tuple[str, int], float] = {}
     objective_attainments: dict[str, list[tuple[float, float]]] = {}
+    seen_ids: set[str] = set()
     total_students = 0
+
+    if not rows:
+        warnings.append("grades CSV has 0 data rows")
 
     for index, row in enumerate(rows, start=1):
         if resolved_mode == "class_summary":
             count_raw = find_first_value(row, CLASS_COUNT_COLUMNS)
             if not count_raw:
                 warnings.append(f"row {index}: missing class student count column ({CLASS_COUNT_COLUMNS})")
-                row_weight = 1.0
+                row_weight = 0.0
             else:
                 row_weight = parse_number(count_raw, "class_count")
+                if row_weight <= 0:
+                    warnings.append(f"row {index}: class student count must be > 0, got {row_weight}")
+                    row_weight = 0.0
             total_students += int(round(row_weight))
             out: dict[str, Any] = {
                 "序号": index,
                 "班级": find_first_value(row, CLASS_NAME_COLUMNS) or f"班级{index}",
                 "人数": int(round(row_weight)),
             }
+            if out["班级"] in seen_ids:
+                warnings.append(f"row {index}: duplicate class name {out['班级']!r}")
+            seen_ids.add(out["班级"])
             row_label = out["班级"]
         else:
             row_weight = 1.0
             total_students += 1
+            sid = str(row.get("学号") or row.get("student_id") or row.get("id") or "").strip()
+            sname = str(row.get("姓名") or row.get("name") or "").strip()
+            if sid:
+                if sid in seen_ids:
+                    warnings.append(f"row {index}: duplicate student ID {sid!r} ({sname})")
+                seen_ids.add(sid)
             out = {
                 "序号": index,
-                "学号": row.get("学号") or row.get("student_id") or row.get("id") or "",
-                "姓名": row.get("姓名") or row.get("name") or "",
+                "学号": sid,
+                "姓名": sname,
             }
             cls_name = find_first_value(row, CLASS_NAME_COLUMNS)
             if cls_name:
@@ -502,26 +527,45 @@ def calculate_grades(
             objective_score = 0.0
             student_attainment = 0.0
 
-            for evidence in obj["evidence"]:
+            for ev_idx, evidence in enumerate(obj["evidence"]):
                 column = evidence.get("raw_column")
                 if not column:
-                    warnings.append(f"{obj_id}.{evidence.get('id')}: no raw_column, skipped grade calculation")
+                    warnings.append(f"{obj_id}.{evidence.get('id', ev_idx)}: no raw_column, skipped grade calculation")
                     continue
-                try:
-                    raw_val = parse_number(row.get(column, ""), column)
-                    raw_ratio = raw_val / evidence["raw_max"]
-                except ValueError as exc:
-                    warnings.append(f"row {index} {row_label}: {exc}")
+                if column not in row:
+                    warnings.append(f"row {index} {row_label}: missing column {column!r} in grades CSV")
                     raw_val = 0.0
                     raw_ratio = 0.0
+                else:
+                    raw_cell = row.get(column, "")
+                    if raw_cell is None or str(raw_cell).strip() == "":
+                        warnings.append(f"row {index} {row_label}: missing grade in column {column}")
+                        raw_val = 0.0
+                        raw_ratio = 0.0
+                    else:
+                        try:
+                            raw_val = parse_number(raw_cell, column)
+                            if raw_val < -1e-6 or raw_val > evidence["raw_max"] + 1e-6:
+                                warnings.append(
+                                    f"row {index} {row_label}: grade {raw_val} in column {column!r} "
+                                    f"out of valid range [0, {evidence['raw_max']}]"
+                                )
+                            raw_ratio = raw_val / evidence["raw_max"]
+                        except ValueError as exc:
+                            warnings.append(f"row {index} {row_label}: {exc}")
+                            raw_val = 0.0
+                            raw_ratio = 0.0
 
                 actual = raw_ratio * evidence["target_score"]
                 ev_attainment = actual / evidence["target_score"] if evidence["target_score"] else 0.0
-                key = (obj_id, str(evidence.get("id", evidence.get("label", column))))
+                key = (obj_id, ev_idx)
                 evidence_weighted_sums[key] = evidence_weighted_sums.get(key, 0.0) + actual * row_weight
                 evidence_raw_weighted_sums[key] = evidence_raw_weighted_sums.get(key, 0.0) + raw_val * row_weight
                 evidence_weight_counts[key] = evidence_weight_counts.get(key, 0.0) + row_weight
-                out[f"{obj_id}-{evidence.get('label', column)}实得分"] = round(actual, 6)
+                col_key = f"{obj_id}-{evidence.get('label', column)}实得分"
+                if col_key in out:
+                    col_key = f"{obj_id}-{evidence.get('label', column)}_{ev_idx + 1}实得分"
+                out[col_key] = round(actual, 6)
                 objective_score += actual * evidence["evidence_weight"]
                 student_attainment += ev_attainment * evidence["evidence_weight"]
 
@@ -539,8 +583,8 @@ def calculate_grades(
         obj_id = obj["id"]
         evidence_rows = []
         objective_attainment = 0.0
-        for evidence in obj["evidence"]:
-            key = (obj_id, str(evidence.get("id", evidence.get("label", ""))))
+        for ev_idx, evidence in enumerate(obj["evidence"]):
+            key = (obj_id, ev_idx)
             denom = evidence_weight_counts.get(key, 0.0)
             avg_actual = evidence_weighted_sums.get(key, 0.0) / denom if denom > 0 else 0.0
             avg_raw = evidence_raw_weighted_sums.get(key, 0.0) / denom if denom > 0 else 0.0

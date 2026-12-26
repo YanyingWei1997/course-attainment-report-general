@@ -105,14 +105,37 @@ def expected_section_setups(manifest: dict[str, Any]) -> list[tuple[int, int, in
     return result or EXPECTED_SECTION_SETUPS
 
 
-def expected_table_cols(manifest: dict[str, Any], table3_mode: str) -> list[int]:
+def expected_table_cols(manifest: dict[str, Any], table3_mode: str, config: dict[str, Any], report: dict[str, Any]) -> list[int]:
     tables = manifest.get("tables")
     if not isinstance(tables, list):
         base = list(EXPECTED_TABLE_COLS)
     else:
         base = [int(item["cols"]) for item in tables if isinstance(item, dict) and "cols" in item] or list(EXPECTED_TABLE_COLS)
     if len(base) >= 3:
-        base[2] = 9 if table3_mode == "task" else 13
+        objectives = config.get("objectives", [])
+        if table3_mode == "task":
+            explicit_headers = config.get("task_subtask_headers") or report.get("task_subtask_headers") or []
+            slots = [3, len(explicit_headers)]
+            for obj in objectives:
+                raw_subs = obj.get("subtasks") or obj.get("assessment_subtasks") or obj.get("task_subtasks") or obj.get("exam_items") or []
+                slots.append(len(raw_subs))
+                for it in raw_subs:
+                    if isinstance(it, dict) and it.get("slot") is not None:
+                        slots.append(int(it["slot"]))
+            base[2] = 3 + 2 * max(slots)
+        else:
+            types: list[str] = []
+            explicit_types = config.get("exam_question_types") or report.get("exam_question_types") or []
+            for t in explicit_types:
+                if str(t).strip() and str(t).strip() not in types:
+                    types.append(str(t).strip())
+            for obj in objectives:
+                for it in obj.get("exam_items") or []:
+                    if isinstance(it, dict):
+                        t = str(it.get("type") or "").strip()
+                        if t and t not in types:
+                            types.append(t)
+            base[2] = 3 + 2 * max(5, len(types))
     return base
 
 
@@ -320,7 +343,7 @@ def verify_report(
     if section_setups != wanted_sections:
         errors.append("section page setup changed; report no longer replicates the template layout")
 
-    wanted_cols = expected_table_cols(template_manifest, t3_mode)
+    wanted_cols = expected_table_cols(template_manifest, t3_mode, config, report)
     if len(doc.tables) != len(wanted_cols):
         errors.append(f"expected {len(wanted_cols)} tables, got {len(doc.tables)}")
     else:
@@ -497,6 +520,15 @@ def verify_report(
     if check.get("warnings"):
         errors.append(f"attainment check has warnings: {check['warnings']}")
     grade_summary = check.get("grade_summary", {})
+    total_students = grade_summary.get("total_students")
+    sel_cnt = report.get("selected_count")
+    eval_cnt = report.get("evaluated_count")
+    if eval_cnt is not None and total_students is not None:
+        if int(eval_cnt) != int(total_students):
+            errors.append(f"evaluated_count ({eval_cnt}) != grade_summary total_students ({total_students})")
+    if sel_cnt is not None and eval_cnt is not None:
+        if int(eval_cnt) > int(sel_cnt):
+            errors.append(f"evaluated_count ({eval_cnt}) exceeds selected_count ({sel_cnt})")
     objective_summary = grade_summary.get("objectives", {})
     overall = grade_summary.get("overall_attainment")
     if overall is not None and fmt_att(float(overall), attainment_decimals) not in full_text:
