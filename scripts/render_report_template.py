@@ -1,9 +1,18 @@
 #!/usr/bin/env python3
-"""Render a replicated Word course-attainment report from the bundled 2026 template.
+"""Render a replicated Word course-attainment report from the bundled 2026.12.24 template.
 
-Inputs are data-driven so the same template can be reused when the course,
-objective count, evidence count, exam question types, chart values, and
-overall aggregation method ('min' 2026 barrel theory by default, or legacy 'weighted') change.
+Supports:
+- 10-column 2026.12.24 Table 4 (with syllabus course_share %, normalized objective weight,
+  assessment_max, objective target_score, average actual, item attainment, objective final
+  attainment + formula, barrel-theory MIN footer, and automatic 注释1 for shared total scores)
+  as well as backward compatibility with 8-column templates.
+- Dual-mode Section 3 Table 3:
+  - ``exam`` mode (13 columns): 期末考试题型分布表
+  - ``task`` mode (9 columns): 期末考试考核任务分布表（大作业/非笔试课程）
+- Configurable ``attainment_decimals``: default ``2`` (matching 2026.12.24 samples),
+  optional ``3``.
+- Barrel-theory ``min`` (default) and legacy ``weighted`` aggregation.
+- Zero-external-link native Word bar chart with adaptive 0..1.0 y-axis and data labels.
 """
 
 from __future__ import annotations
@@ -31,18 +40,22 @@ DEFAULT_REQUIRE_EXPLICIT_INSTITUTION = True
 CHART_NS = "http://schemas.openxmlformats.org/drawingml/2006/chart"
 NS = {"c": CHART_NS}
 ASSESSMENT_FORM_NOTE = "（符合的打√，包含过程性考核和期末考核的主要形式）"
+MULTI_CLASS_NOTE = "注：同一门课程有多个教学班，只需撰写一份课程达成度评价报告，由课程负责人组织任课教师共同完成。"
+
+TABLE3_TASK_WIDTHS = [880, 2400, 680, 2150, 680, 2150, 680, 2172, 680]  # sum = 12472 dxa
+TABLE4_10COL_WIDTHS = [920, 2180, 1480, 800, 880, 780, 860, 880, 1092, 2600]  # sum = 12472 dxa
 
 
 def fmt(value: float, digits: int = 2) -> str:
     return f"{float(value):.{digits}f}"
 
 
-def fmt3(value: float) -> str:
-    return f"{float(value):.3f}"
+def fmt_att(value: float, decimals: int = 2) -> str:
+    return f"{float(value):.{decimals}f}"
 
 
-def pct(value: float, digits: int = 2) -> str:
-    return f"{float(value) * 100:.{digits}f}%"
+def pct_fixed1(value: float) -> str:
+    return f"{float(value) * 100:.1f}%"
 
 
 def pct_compact(value: float, digits: int = 2) -> str:
@@ -50,6 +63,12 @@ def pct_compact(value: float, digits: int = 2) -> str:
     if abs(percent - round(percent)) < 10 ** (-digits):
         return f"{int(round(percent))}%"
     return f"{percent:.{digits}f}%"
+
+
+def pct_display(value: float, attainment_decimals: int = 2) -> str:
+    if attainment_decimals == 2:
+        return pct_fixed1(value)
+    return pct_compact(value, 2)
 
 
 def compact(value: float, digits: int = 2) -> str:
@@ -101,6 +120,79 @@ def first_run_rpr(paragraph):
         if rpr is not None:
             return deepcopy(rpr)
     return None
+
+
+def make_run_element(text: str, *, font_name: str = "宋体", size_pt: float = 10.5, bold: bool = False):
+    r = OxmlElement("w:r")
+    rpr = OxmlElement("w:rPr")
+    rfonts = OxmlElement("w:rFonts")
+    rfonts.set(qn("w:ascii"), "Times New Roman")
+    rfonts.set(qn("w:hAnsi"), "Times New Roman")
+    rfonts.set(qn("w:eastAsia"), font_name)
+    rpr.append(rfonts)
+    if bold:
+        rpr.append(OxmlElement("w:b"))
+    sz = OxmlElement("w:sz")
+    sz.set(qn("w:val"), str(int(round(size_pt * 2))))
+    rpr.append(sz)
+    szcs = OxmlElement("w:szCs")
+    szcs.set(qn("w:val"), str(int(round(size_pt * 2))))
+    rpr.append(szcs)
+    r.append(rpr)
+    t = OxmlElement("w:t")
+    t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    t.text = text
+    r.append(t)
+    return r
+
+
+def make_cell_element(
+    text: str,
+    *,
+    width_dxa: int,
+    align: str = "center",
+    size_pt: float = 9.5,
+    bold: bool = False,
+    grid_span: int = 1,
+    v_merge: str | None = None,
+):
+    tc = OxmlElement("w:tc")
+    tc_pr = OxmlElement("w:tcPr")
+    tc_w = OxmlElement("w:tcW")
+    tc_w.set(qn("w:w"), str(width_dxa))
+    tc_w.set(qn("w:type"), "dxa")
+    tc_pr.append(tc_w)
+    if grid_span > 1:
+        gs = OxmlElement("w:gridSpan")
+        gs.set(qn("w:val"), str(grid_span))
+        tc_pr.append(gs)
+    if v_merge is not None:
+        vm = OxmlElement("w:vMerge")
+        if v_merge == "restart":
+            vm.set(qn("w:val"), "restart")
+        tc_pr.append(vm)
+    va = OxmlElement("w:vAlign")
+    va.set(qn("w:val"), "center")
+    tc_pr.append(va)
+    tc.append(tc_pr)
+
+    for line in str(text).split("\n"):
+        p = OxmlElement("w:p")
+        p_pr = OxmlElement("w:pPr")
+        spacing = OxmlElement("w:spacing")
+        spacing.set(qn("w:before"), "20")
+        spacing.set(qn("w:after"), "20")
+        spacing.set(qn("w:line"), "240")
+        spacing.set(qn("w:lineRule"), "auto")
+        p_pr.append(spacing)
+        jc = OxmlElement("w:jc")
+        jc.set(qn("w:val"), align)
+        p_pr.append(jc)
+        p.append(p_pr)
+        if line:
+            p.append(make_run_element(line, size_pt=size_pt, bold=bold))
+        tc.append(p)
+    return tc
 
 
 def set_cell(table, row: int, col: int, text: Any) -> None:
@@ -194,7 +286,6 @@ def set_cell_with_bold_prefix(cell, prefix: str, body: str, *, align: str = "lef
 
 
 def fix_table0_column_widths(table) -> None:
-    """Ensure Table 0 col 5 ('教研室'/'任课教师') stays wide enough for 1 single line."""
     tbl = table._tbl
     tbl_grid = tbl.find(qn("w:tblGrid"))
     if tbl_grid is None:
@@ -231,7 +322,7 @@ def fix_table0_column_widths(table) -> None:
         layout.set(qn("w:type"), "fixed")
 
 
-def normalize_section5_tables(table4, table5) -> None:
+def normalize_section5_tables(table4, table5, *, col0_width: int = 1600) -> None:
     """Convert Table 4 from floating to inline fixed layout and lock Table 5 proportions."""
     tbl4 = table4._tbl
     pr4 = tbl4.find(qn("w:tblPr"))
@@ -271,7 +362,8 @@ def normalize_section5_tables(table4, table5) -> None:
             tr_pr.append(OxmlElement("w:cantSplit"))
 
     tbl5 = table5._tbl
-    new_w5 = [1600, 6637]
+    total5 = 8237
+    new_w5 = [col0_width, total5 - col0_width]
     pr5 = tbl5.find(qn("w:tblPr"))
     if pr5 is not None:
         for tag in ("w:tblpPr", "w:tblOverlap"):
@@ -282,7 +374,7 @@ def normalize_section5_tables(table4, table5) -> None:
         if tbl_w is None:
             tbl_w = OxmlElement("w:tblW")
             pr5.append(tbl_w)
-        tbl_w.set(qn("w:w"), str(sum(new_w5)))
+        tbl_w.set(qn("w:w"), str(total5))
         tbl_w.set(qn("w:type"), "dxa")
         jc = pr5.find(qn("w:jc"))
         if jc is None:
@@ -494,8 +586,6 @@ def write_assessment_form_cell(cell, report: dict[str, Any]) -> None:
             p0._p.remove(p0._p.pPr)
         p0._p.insert(0, ppr_copy)
 
-    # Write each line as a proper <w:p> paragraph matching official 2026 template spacing,
-    # underlining ONLY the fill text immediately after 其他（√） on the SAME line.
     lines = text.split("\n")
     for idx, line in enumerate(lines):
         para = p0 if idx == 0 else cell.add_paragraph()
@@ -526,7 +616,7 @@ def apply_pagination_rules(doc: Document) -> None:
             paragraph.paragraph_format.page_break_before = True
             paragraph.paragraph_format.keep_with_next = True
             paragraph.paragraph_format.keep_together = True
-        elif text == "课程考核成绩评价结果":
+        elif text in ("课程考核成绩评价结果", "课程目标期末考试考核任务分布表"):
             paragraph.paragraph_format.keep_with_next = True
             paragraph.paragraph_format.keep_together = True
         elif text in (
@@ -617,6 +707,37 @@ def resolve_overall_method(config: dict[str, Any], check: dict[str, Any], overri
     return method
 
 
+def resolve_attainment_decimals(config: dict[str, Any], check: dict[str, Any], override: int | None = None) -> int:
+    raw = (
+        override
+        if override is not None
+        else check.get("attainment_decimals")
+        or check.get("grade_summary", {}).get("attainment_decimals")
+        or config.get("attainment_decimals")
+        or 2
+    )
+    decimals = int(raw)
+    if decimals not in (2, 3):
+        raise ValueError(f"unsupported attainment_decimals: {decimals!r}")
+    return decimals
+
+
+def resolve_table3_mode(config: dict[str, Any], report: dict[str, Any], override: str | None = None) -> str:
+    raw = str(override or report.get("table3_mode") or config.get("table3_mode") or "auto").strip().lower()
+    if raw in ("exam", "task"):
+        return raw
+    if config.get("exam_question_types") or report.get("exam_question_types"):
+        return "exam"
+    objectives = config.get("objectives", [])
+    has_exam = any(obj.get("exam_items") for obj in objectives)
+    has_subtasks = any(obj.get("subtasks") or obj.get("assessment_subtasks") or obj.get("task_subtasks") for obj in objectives)
+    if has_exam:
+        return "exam"
+    if has_subtasks:
+        return "task"
+    return "exam"
+
+
 def expected_values(objectives: list[dict[str, Any]], report: dict[str, Any]) -> list[float]:
     if "expected_values" in report:
         values = report["expected_values"]
@@ -655,7 +776,13 @@ def objective_weight_formula(objective: dict[str, Any]) -> str:
 
 
 def extract_exam_items(objective: dict[str, Any]) -> list[dict[str, Any]]:
-    raw_items = objective.get("exam_items") or objective.get("subtasks") or objective.get("assessment_subtasks") or objective.get("exam_subtasks")
+    raw_items = (
+        objective.get("exam_items")
+        or objective.get("subtasks")
+        or objective.get("assessment_subtasks")
+        or objective.get("task_subtasks")
+        or objective.get("exam_subtasks")
+    )
     result: list[dict[str, Any]] = []
     if raw_items:
         for item in raw_items:
@@ -664,32 +791,25 @@ def extract_exam_items(objective: dict[str, Any]) -> list[dict[str, Any]]:
                 item_name = str(item.get("name") or item.get("label") or item.get("task") or "").strip()
                 q_no = str(item.get("question_no") or item.get("questions") or item.get("items") or item_name or "").strip()
                 score = float(item.get("score", item.get("points", 0)))
-                result.append({"type": item_type, "name": item_name, "question_no": q_no, "score": score})
+                slot = item.get("slot")
+                result.append({"type": item_type, "name": item_name, "question_no": q_no, "score": score, "slot": slot})
             elif isinstance(item, (list, tuple)) and len(item) >= 2:
-                result.append({"type": "", "name": str(item[0]), "question_no": str(item[0]), "score": float(item[1])})
+                result.append({"type": "", "name": str(item[0]), "question_no": str(item[0]), "score": float(item[1]), "slot": None})
         return result
-    # Fallback to objective's final-like or all evidences
     evidences = objective.get("evidence", [])
     for ev in evidences:
         label = str(ev.get("label", ev.get("id", "评价依据")))
         score = float(ev.get("target_score", ev.get("assigned_points", 0)))
-        result.append({"type": label, "name": label, "question_no": label, "score": score})
+        result.append({"type": label, "name": label, "question_no": label, "score": score, "slot": None})
     return result
 
 
-def table3_subtasks_legacy(objective: dict[str, Any]) -> list[tuple[str, float]]:
-    items = extract_exam_items(objective)
-    if len(items) <= 3:
-        return [(it["type"] or it["name"] or it["question_no"] or "子任务", it["score"]) for it in items]
-    first = [(it["type"] or it["name"] or it["question_no"] or "子任务", it["score"]) for it in items[:2]]
-    rest = sum(it["score"] for it in items[2:])
-    return first + [("其他", rest)]
-
-
-def table3_task(objective: dict[str, Any], used_types: list[str] | None = None) -> str:
+def table3_task(objective: dict[str, Any], used_types: list[str] | None = None, *, for_task_mode: bool = False, obj_idx: int = 1) -> str:
     explicit = objective.get("assessment_task") or objective.get("exam_task") or objective.get("task")
     if explicit:
         return str(explicit)
+    if for_task_mode:
+        return f"课程目标{obj_idx}：\n{objective_title(objective, obj_idx)}"
     if used_types:
         return "、".join(used_types)
     return "期末考核"
@@ -701,6 +821,8 @@ def objective_analysis(
     expected: float,
     report: dict[str, Any],
     index: int,
+    *,
+    attainment_decimals: int = 2,
 ) -> tuple[str, str, str]:
     analyses = report.get("objective_analysis", {})
     if isinstance(analyses, dict):
@@ -712,10 +834,11 @@ def objective_analysis(
                 str(row.get("improvement", row.get("recommendation", ""))),
             )
     attainment = float(obj_summary["objective_attainment"])
-    status = "已达成" if attainment >= expected else "未达成，低于期望值"
+    status = "大于期望值" if attainment > expected else ("达到期望值" if abs(attainment - expected) < 1e-6 else "低于期望值")
+    verdict = "目标达成" if attainment >= expected else "目标未达成"
     evidence = obj_summary.get("evidence", [])
     weakest = min(evidence, key=lambda item: float(item.get("attainment", 0))) if evidence else {"label": "相关考核环节"}
-    description = f"课程目标{index}达成度为{fmt3(attainment)}，期望值为{fmt(expected, 2)}，{status}。"
+    description = f"课程目标{index}达成度为{fmt_att(attainment, attainment_decimals)}，{status}{fmt(expected, 2)}，{verdict}。"
     problem = f"学生在{weakest.get('label', '相关考核环节')}方面的掌握程度相对薄弱，综合应用与细节把握仍需加强。"
     improvement = f"后续教学中针对{weakest.get('label', '薄弱环节')}增加课堂案例拆解、阶梯式练习与过程性反馈指导。"
     return description, problem, improvement
@@ -735,8 +858,6 @@ def previous_improvements(report: dict[str, Any]) -> list[tuple[str, str, str]]:
             )
     if result:
         return result
-    # Course-agnostic, compact fallback used only when metadata omits previous_improvements.
-    # Formal reports must supply course-specific, truthful previous_improvements in report_metadata.json.
     return [
         (
             "问题1：核心概念理解与基础训练薄弱",
@@ -749,6 +870,21 @@ def previous_improvements(report: dict[str, Any]) -> list[tuple[str, str, str]]:
             "成效2：学生综合任务的规范性与分析完整性明显改善，独立解决复杂问题的能力进一步提高。",
         ),
     ]
+
+
+def ensure_multi_class_note(doc: Document) -> None:
+    if any("同一门课程有多个教学班" in p.text for p in doc.paragraphs):
+        return
+    t0_el = doc.tables[0]._tbl
+    p = OxmlElement("w:p")
+    p_pr = OxmlElement("w:pPr")
+    spacing = OxmlElement("w:spacing")
+    spacing.set(qn("w:before"), "60")
+    spacing.set(qn("w:after"), "60")
+    p_pr.append(spacing)
+    p.append(p_pr)
+    p.append(make_run_element(MULTI_CLASS_NOTE, size_pt=10.5, bold=False))
+    t0_el.addnext(p)
 
 
 def fill_basic_table(
@@ -781,6 +917,7 @@ def fill_basic_table(
         set_cell_align_and_size(table.cell(4, 7), align="center", size_pt=10.5)
     set_cell(table, 5, 2, report.get("responsible_person", course.get("teacher", "")))
     set_cell(table, 5, 4, report.get("participants", course.get("teacher", "")))
+    ensure_multi_class_note(doc)
 
 
 def fill_objective_method_table(doc: Document, objectives: list[dict[str, Any]]) -> None:
@@ -800,17 +937,193 @@ def fill_objective_method_table(doc: Document, objectives: list[dict[str, Any]])
         set_cell_with_bold_prefix(table.cell(idx, 3), "", str(method), align="center", size_pt=10.5)
 
 
+def build_task_mode_table3_element(
+    config: dict[str, Any],
+    report: dict[str, Any],
+    objectives: list[dict[str, Any]],
+):
+    """Build a fixed-layout 9-column 2026.12.24 task-distribution Table 3 (表3)."""
+    subtask_headers = list(
+        config.get("task_subtask_headers")
+        or report.get("task_subtask_headers")
+        or ["子任务1", "子任务2", "子任务3"]
+    )[:3]
+    while len(subtask_headers) < 3:
+        subtask_headers.append(f"子任务{len(subtask_headers) + 1}")
+
+    tbl = OxmlElement("w:tbl")
+    total_w = sum(TABLE3_TASK_WIDTHS)
+
+    tbl_pr = OxmlElement("w:tblPr")
+    tbl_w = OxmlElement("w:tblW")
+    tbl_w.set(qn("w:w"), str(total_w))
+    tbl_w.set(qn("w:type"), "dxa")
+    tbl_pr.append(tbl_w)
+    jc = OxmlElement("w:jc")
+    jc.set(qn("w:val"), "center")
+    tbl_pr.append(jc)
+    borders = OxmlElement("w:tblBorders")
+    for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        b = OxmlElement(f"w:{side}")
+        b.set(qn("w:val"), "single")
+        b.set(qn("w:sz"), "4")
+        b.set(qn("w:space"), "0")
+        b.set(qn("w:color"), "000000")
+        borders.append(b)
+    tbl_pr.append(borders)
+    layout = OxmlElement("w:tblLayout")
+    layout.set(qn("w:type"), "fixed")
+    tbl_pr.append(layout)
+    cell_mar = OxmlElement("w:tblCellMar")
+    for side, val in (("top", "50"), ("bottom", "50"), ("left", "70"), ("right", "70")):
+        m = OxmlElement(f"w:{side}")
+        m.set(qn("w:w"), val)
+        m.set(qn("w:type"), "dxa")
+        cell_mar.append(m)
+    tbl_pr.append(cell_mar)
+    tbl.append(tbl_pr)
+
+    tbl_grid = OxmlElement("w:tblGrid")
+    for w in TABLE3_TASK_WIDTHS:
+        gc = OxmlElement("w:gridCol")
+        gc.set(qn("w:w"), str(w))
+        tbl_grid.append(gc)
+    tbl.append(tbl_grid)
+
+    # Row 0: top header
+    tr0 = OxmlElement("w:tr")
+    tr0_pr = OxmlElement("w:trPr")
+    tr0_pr.append(OxmlElement("w:cantSplit"))
+    tr0_pr.append(OxmlElement("w:tblHeader"))
+    tr0.append(tr0_pr)
+    tr0.append(make_cell_element("目标", width_dxa=TABLE3_TASK_WIDTHS[0], align="center", size_pt=10.0, bold=True, v_merge="restart"))
+    tr0.append(make_cell_element("考核任务", width_dxa=TABLE3_TASK_WIDTHS[1], align="center", size_pt=10.0, bold=True, v_merge="restart"))
+    tr0.append(make_cell_element("考分分布", width_dxa=TABLE3_TASK_WIDTHS[2], align="center", size_pt=10.0, bold=True, v_merge="restart"))
+    for s_idx, hdr in enumerate(subtask_headers):
+        pair_w = TABLE3_TASK_WIDTHS[3 + s_idx * 2] + TABLE3_TASK_WIDTHS[4 + s_idx * 2]
+        tr0.append(make_cell_element(hdr, width_dxa=pair_w, align="center", size_pt=10.0, bold=True, grid_span=2))
+    tbl.append(tr0)
+
+    # Row 1: sub-header
+    tr1 = OxmlElement("w:tr")
+    tr1_pr = OxmlElement("w:trPr")
+    tr1_pr.append(OxmlElement("w:cantSplit"))
+    tr1_pr.append(OxmlElement("w:tblHeader"))
+    tr1.append(tr1_pr)
+    for ci in range(3):
+        tr1.append(make_cell_element("", width_dxa=TABLE3_TASK_WIDTHS[ci], v_merge="continue"))
+    sub_labels = [("名称", "分值"), ("题号/名称", "分值"), ("题号/名称", "分值")]
+    for s_idx, (l_name, l_score) in enumerate(sub_labels):
+        tr1.append(make_cell_element(l_name, width_dxa=TABLE3_TASK_WIDTHS[3 + s_idx * 2], align="center", size_pt=9.5, bold=True))
+        tr1.append(make_cell_element(l_score, width_dxa=TABLE3_TASK_WIDTHS[4 + s_idx * 2], align="center", size_pt=9.5, bold=True))
+    tbl.append(tr1)
+
+    slot_totals = [0.0, 0.0, 0.0]
+    grand_total = 0.0
+    for obj_idx, objective in enumerate(objectives, start=1):
+        items = extract_exam_items(objective)
+        slots_text: list[list[str]] = [[], [], []]
+        slots_score = [0.0, 0.0, 0.0]
+        next_free = 0
+        for it in items:
+            slot_idx: int | None = None
+            if it.get("slot") is not None:
+                slot_idx = max(0, min(2, int(it["slot"]) - 1))
+            elif it.get("type") in subtask_headers:
+                slot_idx = subtask_headers.index(it["type"])
+            else:
+                slot_idx = min(next_free, 2)
+                next_free += 1
+            desc = it["name"] or it["question_no"] or it["type"]
+            if desc:
+                slots_text[slot_idx].append(desc)
+            slots_score[slot_idx] += float(it["score"])
+
+        row_score = float(objective["task_score"]) if objective.get("task_score") is not None else sum(slots_score)
+        grand_total += row_score
+
+        tr = OxmlElement("w:tr")
+        tr_pr = OxmlElement("w:trPr")
+        tr_pr.append(OxmlElement("w:cantSplit"))
+        tr.append(tr_pr)
+        tr.append(make_cell_element(f"课程目标{obj_idx}", width_dxa=TABLE3_TASK_WIDTHS[0], align="center", size_pt=10.0))
+        tr.append(
+            make_cell_element(
+                table3_task(objective, for_task_mode=True, obj_idx=obj_idx),
+                width_dxa=TABLE3_TASK_WIDTHS[1],
+                align="left",
+                size_pt=9.5,
+            )
+        )
+        tr.append(make_cell_element(compact(row_score), width_dxa=TABLE3_TASK_WIDTHS[2], align="center", size_pt=10.0))
+        for s_idx in range(3):
+            txt = "\n".join(slots_text[s_idx])
+            sc = compact(slots_score[s_idx]) if slots_score[s_idx] > 0 else ""
+            if slots_score[s_idx] > 0:
+                slot_totals[s_idx] += slots_score[s_idx]
+            tr.append(make_cell_element(txt, width_dxa=TABLE3_TASK_WIDTHS[3 + s_idx * 2], align="left", size_pt=9.5))
+            tr.append(make_cell_element(sc, width_dxa=TABLE3_TASK_WIDTHS[4 + s_idx * 2], align="center", size_pt=10.0))
+        tbl.append(tr)
+
+    # Total row
+    tr_tot = OxmlElement("w:tr")
+    tr_tot_pr = OxmlElement("w:trPr")
+    tr_tot_pr.append(OxmlElement("w:cantSplit"))
+    tr_tot.append(tr_tot_pr)
+    tr_tot.append(make_cell_element("合计", width_dxa=TABLE3_TASK_WIDTHS[0] + TABLE3_TASK_WIDTHS[1], align="center", size_pt=10.0, bold=True, grid_span=2))
+    tr_tot.append(make_cell_element(compact(grand_total), width_dxa=TABLE3_TASK_WIDTHS[2], align="center", size_pt=10.0, bold=True))
+    for s_idx in range(3):
+        tr_tot.append(make_cell_element("", width_dxa=TABLE3_TASK_WIDTHS[3 + s_idx * 2], align="center", size_pt=10.0))
+        tr_tot.append(
+            make_cell_element(
+                compact(slot_totals[s_idx]) if slot_totals[s_idx] > 0 else "",
+                width_dxa=TABLE3_TASK_WIDTHS[4 + s_idx * 2],
+                align="center",
+                size_pt=10.0,
+                bold=True,
+            )
+        )
+    tbl.append(tr_tot)
+    return tbl
+
+
 def fill_task_distribution_table(
     doc: Document,
     config: dict[str, Any],
     report: dict[str, Any],
     objectives: list[dict[str, Any]],
+    *,
+    table3_mode: str,
 ) -> None:
+    # Update Section 3 heading according to mode
+    sec3_para = find_paragraph(doc, lambda p: p.text.strip().startswith("三、课程目标期末考试"))
+    if table3_mode == "task":
+        if sec3_para is not None:
+            rpr = first_run_rpr(sec3_para)
+            clear_paragraph_runs(sec3_para)
+            run = sec3_para.add_run("三、课程目标期末考试考核任务分布")
+            if rpr is not None:
+                run._r.insert(0, deepcopy(rpr))
+        # Insert centered caption right before Table 2 if missing
+        t2_el = doc.tables[2]._tbl
+        if not any(p.text.strip() == "课程目标期末考试考核任务分布表" for p in doc.paragraphs):
+            cap_p = OxmlElement("w:p")
+            p_pr = OxmlElement("w:pPr")
+            jc = OxmlElement("w:jc")
+            jc.set(qn("w:val"), "center")
+            p_pr.append(jc)
+            p_pr.append(OxmlElement("w:keepNext"))
+            cap_p.append(p_pr)
+            cap_p.append(make_run_element("课程目标期末考试考核任务分布表", size_pt=11.0, bold=True))
+            t2_el.addprevious(cap_p)
+        new_tbl = build_task_mode_table3_element(config, report, objectives)
+        t2_el.getparent().replace(t2_el, new_tbl)
+        return
+
+    # Exam mode (13-column layout)
     table = doc.tables[2]
     max_cols = max(len(r.cells) for r in table.rows)
-
     if max_cols >= 13:
-        # 2026 13-col layout: 2 header rows (R0, R1) + len(objectives) body rows + 1 total row
         ensure_rows_before_summary(table, len(objectives) + 3, header_rows=2)
 
         explicit_types = config.get("exam_question_types") or report.get("exam_question_types")
@@ -831,7 +1144,6 @@ def fill_task_distribution_table(
             max_subs = max((len(items) for items in all_items), default=0)
             col_types = [f"考核项目{i + 1}" for i in range(min(max_subs, 5))]
 
-        # Write R0 merged headers (cols 3, 5, 7, 9, 11)
         for pair_idx in range(5):
             header_label = col_types[pair_idx] if pair_idx < len(col_types) else ""
             set_cell(table, 0, 3 + pair_idx * 2, header_label)
@@ -839,7 +1151,7 @@ def fill_task_distribution_table(
         col_totals = [0.0] * 5
         grand_total = 0.0
         for obj_idx, (objective, items) in enumerate(zip(objectives, all_items), start=1):
-            row_idx = obj_idx + 1  # R2 for objective 1
+            row_idx = obj_idx + 1
             slot_q: list[list[str]] = [[] for _ in range(5)]
             slot_s: list[float] = [0.0] * 5
             used_types: list[str] = []
@@ -890,37 +1202,28 @@ def fill_task_distribution_table(
         for pair_idx in range(5):
             set_cell(table, total_row, 3 + pair_idx * 2, "")
             set_cell(table, total_row, 4 + pair_idx * 2, compact(col_totals[pair_idx]) if col_totals[pair_idx] > 0 else "")
-        return
 
-    # Legacy 9-col layout (1 header row + len(objectives) rows + 1 total row)
-    ensure_rows_before_summary(table, len(objectives) + 2, header_rows=1)
-    totals = [0.0, 0.0, 0.0]
-    grand_total = 0.0
-    for idx, objective in enumerate(objectives, start=1):
-        subtasks = table3_subtasks_legacy(objective)
-        score = float(objective.get("task_score", sum(p for _, p in subtasks) or assigned_points(objective)))
-        grand_total += score
-        set_cell(table, idx, 0, f"课程目标{idx}")
-        set_cell(table, idx, 1, table3_task(objective))
-        set_cell(table, idx, 2, compact(score))
-        for sub_idx in range(3):
-            label_col = 3 + sub_idx * 2
-            score_col = label_col + 1
-            if sub_idx < len(subtasks):
-                label, points = subtasks[sub_idx]
-                set_cell(table, idx, label_col, label)
-                set_cell(table, idx, score_col, compact(points))
-                totals[sub_idx] += points
-            else:
-                set_cell(table, idx, label_col, "—")
-                set_cell(table, idx, score_col, "—")
-    total_row = len(table.rows) - 1
-    set_cell(table, total_row, 0, "合计")
-    set_cell(table, total_row, 1, "—")
-    set_cell(table, total_row, 2, compact(grand_total))
-    for sub_idx, total in enumerate(totals):
-        set_cell(table, total_row, 3 + sub_idx * 2, "—")
-        set_cell(table, total_row, 4 + sub_idx * 2, compact(total) if total else "—")
+
+def build_table4_note_text(grade_summary: dict[str, Any], report: dict[str, Any]) -> str:
+    if report.get("table4_note"):
+        return str(report["table4_note"]).strip()
+    shared = grade_summary.get("shared_assessments") or []
+    if not shared:
+        return ""
+    lines = []
+    for idx, item in enumerate(shared, start=1):
+        allocs = item.get("allocations") or []
+        if len(allocs) <= 1:
+            continue
+        obj_nums = "、".join(str(a["objective_index"]) for a in allocs)
+        scores = "、".join(f"{compact(float(a['target_score']))}分" for a in allocs)
+        amax = compact(float(item["assessment_max"]))
+        lines.append(
+            f"注释{idx}：{item['label']}自身满分为{amax}分且只有一个总评分，"
+            f"按课程目标{obj_nums}在该考核方式中的占比比例划分分值，分别为{scores}，"
+            f"合计为{amax}分；因各课程目标共用同一总评分，故其达成值相等。"
+        )
+    return "\n".join(lines)
 
 
 def fill_attainment_result_table(
@@ -930,12 +1233,109 @@ def fill_attainment_result_table(
     report: dict[str, Any],
     *,
     overall_method: str,
+    attainment_decimals: int,
 ) -> None:
     table = doc.tables[3]
+    max_cols = max(len(r.cells) for r in table.rows)
+    objective_summaries = grade_summary["objectives"]
+    overall = float(grade_summary["overall_attainment"])
+
+    if max_cols >= 10:
+        # 2026.12.24 10-column layout: Row 0 merged title, Row 1 column headers, body rows, final summary row
+        evidence_rows = sum(len(objective.get("evidence", [])) for objective in objectives)
+        ensure_rows_before_summary(table, evidence_rows + 3, header_rows=2)
+        clear_table_vertical_merges(table, start_row=2, end_row=len(table.rows) - 1)
+
+        if overall_method == "weighted":
+            set_cell(table, 1, 0, "课程目标（目标权重）")
+        else:
+            set_cell(table, 1, 0, "课程目标")
+        set_cell_align_and_size(table.cell(1, 0), align="center", size_pt=9.0, bold=True)
+
+        row_idx = 2
+        for obj_idx, objective in enumerate(objectives, start=1):
+            obj_id = objective["id"]
+            obj_summary = objective_summaries[obj_id]
+            ev_list = obj_summary.get("evidence", [])
+            attainment_terms = [
+                f"{pct_display(float(item['evidence_weight']), attainment_decimals)}×{fmt_att(float(item['attainment']), attainment_decimals)}"
+                for item in ev_list
+            ]
+            target_attainment_text = (
+                f"{fmt_att(float(obj_summary['objective_attainment']), attainment_decimals)}\n"
+                f"（{'+'.join(attainment_terms)}）"
+            )
+            basis_text = evidence_source_text(objective, report)
+            start_row = row_idx
+            for ev in ev_list:
+                cs = ev.get("course_share")
+                cs_text = pct_display(float(cs), attainment_decimals) if cs is not None else "—"
+                ew_text = pct_display(float(ev["evidence_weight"]), attainment_decimals)
+                amax_text = compact(float(ev.get("assessment_max", ev.get("raw_max", ev["target_score"]))))
+                tscore_text = compact(float(ev["target_score"]))
+                avg_text = fmt(float(ev["average_actual"]), 2)
+                att_text = fmt_att(float(ev["attainment"]), attainment_decimals)
+
+                set_cell(table, row_idx, 2, ev.get("label", ev.get("id", "")))
+                set_cell(table, row_idx, 3, cs_text)
+                set_cell(table, row_idx, 4, ew_text)
+                set_cell(table, row_idx, 5, amax_text)
+                set_cell(table, row_idx, 6, tscore_text)
+                set_cell(table, row_idx, 7, avg_text)
+                set_cell(table, row_idx, 8, att_text)
+                for col_i in range(2, 9):
+                    set_cell_align_and_size(table.cell(row_idx, col_i), align="center", size_pt=9.5, bold=False)
+                row_idx += 1
+
+            end_row = row_idx - 1
+            col0_text = (
+                f"课程目标{obj_idx}\n{objective_weight_formula(objective)}"
+                if overall_method == "weighted"
+                else f"课程目标{obj_idx}"
+            )
+            merge_vertical_block(table, start_row, end_row, 0, col0_text)
+            set_cell_align_and_size(table.cell(start_row, 0), align="center", size_pt=9.5, bold=False)
+            merge_vertical_block(table, start_row, end_row, 1, basis_text)
+            set_cell_align_and_size(table.cell(start_row, 1), align="left", size_pt=9.5, bold=False)
+            merge_vertical_block(table, start_row, end_row, 9, target_attainment_text)
+            set_cell_align_and_size(table.cell(start_row, 9), align="center", size_pt=9.0, bold=False)
+
+        if overall_method == "weighted":
+            overall_formula = " + ".join(
+                f"{fmt(float(objective['target_weight']), 2)}×{fmt_att(float(objective_summaries[objective['id']]['objective_attainment']), attainment_decimals)}"
+                for objective in objectives
+            )
+            overall_text = f"整体课程目标达成值（各个目标：目标权重×目标达成评价值之和）={overall_formula}={fmt_att(overall, attainment_decimals)}"
+        else:
+            overall_text = f"整体课程目标达成值（按照木桶理论，取达成的最小值）={fmt_att(overall, attainment_decimals)}"
+
+        set_cell(table, len(table.rows) - 1, 0, overall_text)
+        set_cell_align_and_size(table.cell(len(table.rows) - 1, 0), align="center", size_pt=10.0, bold=True)
+
+        # Insert 注释1 right after Table 3 when applicable
+        note_text = build_table4_note_text(grade_summary, report)
+        if note_text:
+            t3_el = table._tbl
+            note_p = OxmlElement("w:p")
+            p_pr = OxmlElement("w:pPr")
+            spacing = OxmlElement("w:spacing")
+            spacing.set(qn("w:before"), "60")
+            spacing.set(qn("w:after"), "60")
+            p_pr.append(spacing)
+            note_p.append(p_pr)
+            for idx_l, line in enumerate(note_text.split("\n")):
+                if idx_l > 0:
+                    br_r = OxmlElement("w:r")
+                    br_r.append(OxmlElement("w:br"))
+                    note_p.append(br_r)
+                note_p.append(make_run_element(line, size_pt=9.5, bold=False))
+            t3_el.addnext(note_p)
+        return
+
+    # Backward-compatible 8-column Table 4
     evidence_rows = sum(len(objective.get("evidence", [])) for objective in objectives)
     ensure_rows_before_summary(table, evidence_rows + 2, header_rows=1)
     clear_table_vertical_merges(table, start_row=1, end_row=len(table.rows) - 1)
-    objective_summaries = grade_summary["objectives"]
 
     if overall_method == "weighted":
         set_cell(table, 0, 0, "课程目标（目标权重：各评价依据权重*目标分值之和/100）")
@@ -947,18 +1347,18 @@ def fill_attainment_result_table(
         obj_id = objective["id"]
         obj_summary = objective_summaries[obj_id]
         attainment_terms = [
-            f"{pct_compact(float(item['evidence_weight']), 2)}×{fmt3(float(item['attainment']))}"
+            f"{pct_display(float(item['evidence_weight']), attainment_decimals)}×{fmt_att(float(item['attainment']), attainment_decimals)}"
             for item in obj_summary.get("evidence", [])
         ]
-        target_attainment_text = f"{fmt3(float(obj_summary['objective_attainment']))}\n({' + '.join(attainment_terms)})"
+        target_attainment_text = f"{fmt_att(float(obj_summary['objective_attainment']), attainment_decimals)}\n({' + '.join(attainment_terms)})"
         basis_text = evidence_source_text(objective, report)
         start_row = row_idx
         for evidence in obj_summary.get("evidence", []):
             set_cell(table, row_idx, 2, evidence.get("label", evidence.get("id", "")))
-            set_cell(table, row_idx, 3, pct_compact(float(evidence["evidence_weight"]), 2))
+            set_cell(table, row_idx, 3, pct_display(float(evidence["evidence_weight"]), attainment_decimals))
             set_cell(table, row_idx, 4, compact(float(evidence["target_score"])))
             set_cell(table, row_idx, 5, fmt(float(evidence["average_actual"]), 2))
-            set_cell(table, row_idx, 6, fmt3(float(evidence["attainment"])))
+            set_cell(table, row_idx, 6, fmt_att(float(evidence["attainment"]), attainment_decimals))
             for col_i in range(2, 7):
                 set_cell_align_and_size(table.cell(row_idx, col_i), align="center", size_pt=12, bold=False)
             row_idx += 1
@@ -975,17 +1375,14 @@ def fill_attainment_result_table(
         merge_vertical_block(table, start_row, end_row, 7, target_attainment_text)
         set_cell_align_and_size(table.cell(start_row, 7), align="center", size_pt=10.5, bold=False)
 
-    overall = float(grade_summary["overall_attainment"])
     if overall_method == "weighted":
         overall_formula = " + ".join(
-            [
-                f"{fmt(float(objective['target_weight']), 2)}×{fmt3(float(objective_summaries[objective['id']]['objective_attainment']))}"
-                for objective in objectives
-            ]
+            f"{fmt(float(objective['target_weight']), 2)}×{fmt_att(float(objective_summaries[objective['id']]['objective_attainment']), attainment_decimals)}"
+            for objective in objectives
         )
-        overall_text = f"整体课程目标达成值（各个目标：目标权重×目标达成评价值之和）={overall_formula}={fmt3(overall)}"
+        overall_text = f"整体课程目标达成值（各个目标：目标权重×目标达成评价值之和）={overall_formula}={fmt_att(overall, attainment_decimals)}"
     else:
-        overall_text = f"整体课程目标达成值（按照木桶理论，取达成的最小值）={fmt3(overall)}"
+        overall_text = f"整体课程目标达成值（按照木桶理论，取达成的最小值）={fmt_att(overall, attainment_decimals)}"
 
     set_cell(table, len(table.rows) - 1, 0, overall_text)
 
@@ -996,13 +1393,20 @@ def fill_analysis_table(
     grade_summary: dict[str, Any],
     expected: list[float],
     report: dict[str, Any],
+    *,
+    attainment_decimals: int,
 ) -> None:
     table = doc.tables[4]
     ensure_simple_body_rows(table, len(objectives) + 1)
     objective_summaries = grade_summary["objectives"]
     for idx, objective in enumerate(objectives, start=1):
         description, problem, improvement = objective_analysis(
-            objective, objective_summaries[objective["id"]], expected[idx - 1], report, idx
+            objective,
+            objective_summaries[objective["id"]],
+            expected[idx - 1],
+            report,
+            idx,
+            attainment_decimals=attainment_decimals,
         )
         set_cell(table, idx, 0, f"课程目标{idx}")
         set_cell(table, idx, 1, description)
@@ -1011,24 +1415,35 @@ def fill_analysis_table(
 
 
 def fill_previous_improvement_table(doc: Document, report: dict[str, Any]) -> None:
-    normalize_section5_tables(doc.tables[4], doc.tables[5])
-    table = doc.tables[5]
     items = previous_improvements(report)
+    max_prob_len = max((len(p.strip()) for p, _, _ in items), default=0)
+    col0_w = 2150 if max_prob_len > 24 else 1600
+    normalize_section5_tables(doc.tables[4], doc.tables[5], col0_width=col0_w)
+    table = doc.tables[5]
     target_rows = max(2, len(items) * 2)
     clear_table_vertical_merges(table)
     ensure_simple_body_rows(table, target_rows, header_rows=0)
-    normalize_section5_tables(doc.tables[4], table)
+    normalize_section5_tables(doc.tables[4], table, col0_width=col0_w)
+    prob_align = "left" if max_prob_len > 24 else "center"
+    prob_size = 10.5 if max_prob_len > 24 else 12.0
+    body_size = 10.5 if max_prob_len > 24 else 12.0
     for idx, (problem, measure, effect) in enumerate(items, start=1):
         row = (idx - 1) * 2
         merge_vertical_block(table, row, row + 1, 0, problem)
-        set_cell_align_and_size(table.cell(row, 0), align="center", size_pt=12, bold=False)
+        set_cell_align_and_size(table.cell(row, 0), align=prob_align, size_pt=prob_size, bold=False)
         set_cell(table, row, 1, measure)
-        set_cell_align_and_size(table.cell(row, 1), align="left", size_pt=12, bold=False)
+        set_cell_align_and_size(table.cell(row, 1), align="left", size_pt=body_size, bold=False)
         set_cell(table, row + 1, 1, effect)
-        set_cell_align_and_size(table.cell(row + 1, 1), align="left", size_pt=12, bold=False)
+        set_cell_align_and_size(table.cell(row + 1, 1), align="left", size_pt=body_size, bold=False)
 
 
-def set_cache_points(cache, values: list[str]) -> None:
+def set_cache_points(cache, values: list[str], *, format_code: str | None = None) -> None:
+    if format_code is not None:
+        fc = cache.find(f"{{{CHART_NS}}}formatCode")
+        if fc is None:
+            fc = etree.Element(f"{{{CHART_NS}}}formatCode")
+            cache.insert(0, fc)
+        fc.text = format_code
     for child in list(cache):
         if child.tag in {f"{{{CHART_NS}}}ptCount", f"{{{CHART_NS}}}pt"}:
             cache.remove(child)
@@ -1046,15 +1461,28 @@ def patch_chart_xml(
     categories: list[str],
     attainments: list[float],
     expected: list[float],
+    *,
+    attainment_decimals: int = 2,
 ) -> bytes:
     root = etree.fromstring(xml_bytes)
     for external_data in root.xpath(".//c:externalData", namespaces=NS):
         external_data.getparent().remove(external_data)
+
+    # Ensure y-axis covers 0..1.0 cleanly (never clipped at 0.65..0.85)
+    for scaling in root.xpath(".//c:valAx/c:scaling", namespaces=NS):
+        for tag in ("min", "max"):
+            el = scaling.find(f"{{{CHART_NS}}}{tag}")
+            if el is None:
+                el = etree.SubElement(scaling, f"{{{CHART_NS}}}{tag}")
+            el.set("val", "0" if tag == "min" else "1.0")
+
+    att_fmt = "0.000" if attainment_decimals == 3 else "0.00"
     series_names = ["达成度", "期望值"]
-    series_values = [[fmt3(value) for value in attainments], [fmt(value, 2) for value in expected]]
+    series_values = [[fmt_att(value, attainment_decimals) for value in attainments], [fmt(value, 2) for value in expected]]
+    series_formats = [att_fmt, "0.00"]
     last_row = len(categories) + 1
-    cat_ref = f"绘图!$A$2:$A${last_row}"
-    val_refs = [f"绘图!$B$2:$B${last_row}", f"绘图!$C$2:$C${last_row}"]
+    cat_ref = f"柱状图!$A$2:$A${last_row}"
+    val_refs = [f"柱状图!$B$2:$B${last_row}", f"柱状图!$C$2:$C${last_row}"]
 
     for idx, ser in enumerate(root.xpath(".//c:ser", namespaces=NS)):
         str_cache = ser.find(".//c:tx//c:strCache", namespaces=NS)
@@ -1071,7 +1499,11 @@ def patch_chart_xml(
             val_f.text = val_refs[idx]
         num_cache = ser.find(".//c:val//c:numCache", namespaces=NS)
         if num_cache is not None:
-            set_cache_points(num_cache, series_values[idx] if idx < len(series_values) else ["0.000"] * len(categories))
+            set_cache_points(
+                num_cache,
+                series_values[idx] if idx < len(series_values) else [fmt_att(0.0, attainment_decimals)] * len(categories),
+                format_code=series_formats[idx] if idx < len(series_formats) else att_fmt,
+            )
 
     return etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
 
@@ -1103,13 +1535,19 @@ def patch_package(
     categories: list[str],
     attainments: list[float],
     expected: list[float],
+    *,
+    attainment_decimals: int = 2,
 ) -> None:
     replacements: dict[str, bytes] = {}
     with zipfile.ZipFile(docx_path, "r") as zf:
         names = set(zf.namelist())
         if "word/charts/chart1.xml" in names:
             replacements["word/charts/chart1.xml"] = patch_chart_xml(
-                zf.read("word/charts/chart1.xml"), categories, attainments, expected
+                zf.read("word/charts/chart1.xml"),
+                categories,
+                attainments,
+                expected,
+                attainment_decimals=attainment_decimals,
             )
         if "word/charts/_rels/chart1.xml.rels" in names:
             replacements["word/charts/_rels/chart1.xml.rels"] = patch_chart_rels(
@@ -1137,6 +1575,8 @@ def render_report(
     detail_image: Path | None,
     output: Path,
     overall_method: str | None = None,
+    attainment_decimals: int | None = None,
+    table3_mode: str | None = None,
 ) -> None:
     if not template.exists():
         raise FileNotFoundError(template)
@@ -1151,7 +1591,9 @@ def render_report(
         raise ValueError(f"attainment check still has warnings: {check['warnings']}")
     summary = objective_summary(check)
     method = resolve_overall_method(config, check, overall_method)
+    decimals = resolve_attainment_decimals(config, check, attainment_decimals)
     report = {**config.get("report", {}), **metadata.get("report", {}), **metadata}
+    t3_mode = resolve_table3_mode(config, report, table3_mode)
     expected = expected_values(objectives, report)
     if len(expected) != len(objectives):
         raise ValueError("expected_values length must match objectives length")
@@ -1161,22 +1603,29 @@ def render_report(
     doc = Document(output)
     fill_basic_table(doc, course, report, objectives, expected)
     fill_objective_method_table(doc, objectives)
-    fill_task_distribution_table(doc, config, report, objectives)
-    fill_attainment_result_table(doc, objectives, summary, report, overall_method=method)
-    fill_analysis_table(doc, objectives, summary, expected, report)
+    fill_task_distribution_table(doc, config, report, objectives, table3_mode=t3_mode)
+    fill_attainment_result_table(
+        doc,
+        objectives,
+        summary,
+        report,
+        overall_method=method,
+        attainment_decimals=decimals,
+    )
+    fill_analysis_table(doc, objectives, summary, expected, report, attainment_decimals=decimals)
     fill_previous_improvement_table(doc, report)
     apply_pagination_rules(doc)
 
     title_str = report_title(course, report, doc.paragraphs[0].text if doc.paragraphs else "")
     doc.core_properties.title = f"{course.get('name', '')}{title_str}"
-    doc.core_properties.subject = "course-attainment-report-general"
+    doc.core_properties.subject = "course-attainment-report"
     doc.core_properties.author = str(course.get("teacher", ""))
     doc.core_properties.last_modified_by = ""
     doc.save(output)
 
     categories = [f"课程目标{idx}" for idx in range(1, len(objectives) + 1)]
     attainments = [float(summary["objectives"][obj["id"]]["objective_attainment"]) for obj in objectives]
-    patch_package(output, detail_image, categories, attainments, expected)
+    patch_package(output, detail_image, categories, attainments, expected, attainment_decimals=decimals)
 
     xml = document_xml(output)
     placeholders = re.findall(r"【[^】]+】", xml)
@@ -1188,7 +1637,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path, help="course attainment config JSON")
     parser.add_argument("--check-json", required=True, type=Path, help="attainment_check.json generated by check_attainment_config.py")
-    parser.add_argument("--detail-image", type=Path, help="optional PNG screenshot of Excel detail sheet (only needed for legacy 4-section templates)")
+    parser.add_argument("--detail-image", type=Path, help="optional PNG screenshot of Excel detail sheet (legacy 4-section templates only)")
     parser.add_argument("--output", required=True, type=Path, help="output .docx")
     parser.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE, help="Word template .docx")
     parser.add_argument("--metadata", type=Path, help="optional report metadata JSON")
@@ -1196,6 +1645,17 @@ def main() -> None:
         "--overall-method",
         choices=["min", "weighted"],
         help="override overall attainment method (default: from check JSON / config / 'min')",
+    )
+    parser.add_argument(
+        "--attainment-decimals",
+        type=int,
+        choices=[2, 3],
+        help="override display decimal places for attainment values (default: 2)",
+    )
+    parser.add_argument(
+        "--table3-mode",
+        choices=["auto", "exam", "task"],
+        help="Section 3 Table 3 layout: auto, exam (13-col), or task (9-col)",
     )
     args = parser.parse_args()
 
@@ -1207,6 +1667,8 @@ def main() -> None:
         detail_image=args.detail_image,
         output=args.output,
         overall_method=args.overall_method,
+        attainment_decimals=args.attainment_decimals,
+        table3_mode=args.table3_mode,
     )
     print(args.output)
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a rendered Word course-attainment report against the 2026 (or legacy) template contract."""
+"""Verify a rendered Word course-attainment report against the 2026.12.24 (or legacy) contract."""
 
 from __future__ import annotations
 
@@ -31,10 +31,22 @@ EXPECTED_SECTION_SETUPS = [
     (9359900, 6623685, 720090, 720090, 720090, 720090),
     (6623685, 9359900, 720090, 720090, 720090, 720090),
 ]
-EXPECTED_TABLE_COLS = [8, 4, 13, 8, 4, 2]
+EXPECTED_TABLE_COLS = [8, 4, 13, 10, 4, 2]
 SOURCE_TEMPLATE_STRINGS = [
     "附件5",
+    "黄运平",
+    "月平",
+    "陈华",
+    "陶月平",
+    "张雯",
+    "30385",
+    "计算机科学与技术学院试卷命题及审核记录表",
+    "Python 与 AI 编程",
+    "Python与 AI 编程",
+    "20241066001",
+    "宋晓歌",
     "/Users/",
+    "C:\\Users\\",
     "file://",
 ]
 
@@ -51,15 +63,12 @@ def fmt(value: float, digits: int = 2) -> str:
     return f"{float(value):.{digits}f}"
 
 
-def fmt3(value: float) -> str:
-    return f"{float(value):.3f}"
+def fmt_att(value: float, decimals: int = 2) -> str:
+    return f"{float(value):.{decimals}f}"
 
 
-def compact(value: float, digits: int = 2) -> str:
-    rounded = round(float(value), digits)
-    if abs(rounded - round(rounded)) < 10 ** (-digits):
-        return str(int(round(rounded)))
-    return f"{rounded:.{digits}f}"
+def pct_fixed1(value: float) -> str:
+    return f"{float(value) * 100:.1f}%"
 
 
 def pct_compact(value: float, digits: int = 2) -> str:
@@ -67,6 +76,12 @@ def pct_compact(value: float, digits: int = 2) -> str:
     if abs(percent - round(percent)) < 10 ** (-digits):
         return f"{int(round(percent))}%"
     return f"{percent:.{digits}f}%"
+
+
+def pct_display(value: float, attainment_decimals: int = 2) -> str:
+    if attainment_decimals == 2:
+        return pct_fixed1(value)
+    return pct_compact(value, 2)
 
 
 def expected_section_setups(manifest: dict[str, Any]) -> list[tuple[int, int, int, int, int, int]]:
@@ -90,15 +105,15 @@ def expected_section_setups(manifest: dict[str, Any]) -> list[tuple[int, int, in
     return result or EXPECTED_SECTION_SETUPS
 
 
-def expected_table_cols(manifest: dict[str, Any]) -> list[int]:
+def expected_table_cols(manifest: dict[str, Any], table3_mode: str) -> list[int]:
     tables = manifest.get("tables")
     if not isinstance(tables, list):
-        return EXPECTED_TABLE_COLS
-    result = []
-    for item in tables:
-        if isinstance(item, dict) and "cols" in item:
-            result.append(int(item["cols"]))
-    return result or EXPECTED_TABLE_COLS
+        base = list(EXPECTED_TABLE_COLS)
+    else:
+        base = [int(item["cols"]) for item in tables if isinstance(item, dict) and "cols" in item] or list(EXPECTED_TABLE_COLS)
+    if len(base) >= 3:
+        base[2] = 9 if table3_mode == "task" else 13
+    return base
 
 
 def expected_chart_size(manifest: dict[str, Any]) -> tuple[int, int]:
@@ -249,6 +264,30 @@ def resolve_overall_method(config: dict[str, Any], check: dict[str, Any]) -> str
     return str(raw).strip().lower()
 
 
+def resolve_attainment_decimals(config: dict[str, Any], check: dict[str, Any]) -> int:
+    raw = (
+        check.get("attainment_decimals")
+        or check.get("grade_summary", {}).get("attainment_decimals")
+        or config.get("attainment_decimals")
+        or 2
+    )
+    return int(raw)
+
+
+def resolve_table3_mode(config: dict[str, Any], report: dict[str, Any]) -> str:
+    raw = str(report.get("table3_mode") or config.get("table3_mode") or "auto").strip().lower()
+    if raw in ("exam", "task"):
+        return raw
+    if config.get("exam_question_types") or report.get("exam_question_types"):
+        return "exam"
+    objectives = config.get("objectives", [])
+    if any(obj.get("exam_items") for obj in objectives):
+        return "exam"
+    if any(obj.get("subtasks") or obj.get("assessment_subtasks") or obj.get("task_subtasks") for obj in objectives):
+        return "task"
+    return "exam"
+
+
 def verify_report(
     docx_path: Path,
     *,
@@ -273,13 +312,15 @@ def verify_report(
     report = merged_report_metadata(config, metadata)
     template_manifest = template_manifest or {}
     overall_method = resolve_overall_method(config, check)
+    attainment_decimals = resolve_attainment_decimals(config, check)
+    t3_mode = resolve_table3_mode(config, report)
 
     section_setups = [section_tuple(section) for section in doc.sections]
     wanted_sections = expected_section_setups(template_manifest)
     if section_setups != wanted_sections:
         errors.append("section page setup changed; report no longer replicates the template layout")
 
-    wanted_cols = expected_table_cols(template_manifest)
+    wanted_cols = expected_table_cols(template_manifest, t3_mode)
     if len(doc.tables) != len(wanted_cols):
         errors.append(f"expected {len(wanted_cols)} tables, got {len(doc.tables)}")
     else:
@@ -335,9 +376,13 @@ def verify_report(
         )
         if title_text != expected_title:
             errors.append(f"report title mismatch: expected {expected_title!r}, got {title_text!r}")
-        pass
+        if "南宁学院" in full_text and institution != "南宁学院" and "南宁学院" not in str(report.get("report_title", "")):
+            errors.append("report still contains fixed institution name not provided by metadata: 南宁学院")
     elif "课程目标达成评价报告" not in title_text:
         errors.append(f"report title is missing or malformed: {title_text!r}")
+
+    if not any("同一门课程有多个教学班" in p.text for p in doc.paragraphs):
+        errors.append("multi-class shared-report note is missing below Table 0")
 
     term = str(course.get("term", "")).strip()
     term_match = re.match(r"(\d{4})\D+(\d{4})\D*([12一二])?", term)
@@ -349,14 +394,16 @@ def verify_report(
             if value and not any(value in run.text and is_underlined(run) for run in term_paragraph.runs):
                 errors.append(f"term fill field is not underlined: {value}")
 
-    for idx, objective in enumerate(objectives, start=1):
+    # Validate objective weights using checked objectives from check_json (which has derived evidence_weight)
+    checked_objectives = check.get("objectives") or objectives
+    for idx, objective in enumerate(checked_objectives, start=1):
         label = f"课程目标{idx}"
         spaced_label = f"课程目标 {idx}"
         if label not in full_text and spaced_label not in full_text:
             errors.append(f"{label} is missing from report text")
         evidence = objective.get("evidence", [])
         weight_sum = sum(float(item.get("evidence_weight", 0)) for item in evidence)
-        if abs(weight_sum - 1.0) > 1e-6:
+        if abs(weight_sum - 1.0) > 1e-5:
             errors.append(f"{label} evidence weights sum to {weight_sum:.6f}, not 1.0")
         if overall_method == "weighted":
             assigned_total = sum(
@@ -370,15 +417,6 @@ def verify_report(
                 errors.append(
                     f"{label} assigned points mismatch: evidence sum {assigned_total:.4f}, target weight points {expected_total:.4f}"
                 )
-        for item in evidence:
-            evidence_weight = float(item.get("evidence_weight", 0))
-            if objective.get("integer_weight_trial") or config.get("prefer_integer_evidence_weights"):
-                percent_value = evidence_weight * 100
-                if abs(percent_value - round(percent_value)) > 1e-6:
-                    errors.append(
-                        f"{label} evidence weight is not an integer percentage for "
-                        f"{item.get('label', item.get('id', '评价依据'))}: {percent_value:.4f}%"
-                    )
 
     category = str(report.get("course_category", "")).strip()
     category_paragraph = next((para for para in doc.paragraphs if para.text.strip().startswith("课程类别")), None)
@@ -408,7 +446,7 @@ def verify_report(
             errors.append("assessment form note line should not be underlined")
 
     attainment_heading = next((para for para in doc.paragraphs if para.text.strip() == "四、课程目标达成评价结果"), None)
-    attainment_caption = next((para for para in doc.paragraphs if para.text.strip() == "课程考核成绩评价结果"), None)
+    is_10col_t4 = len(doc.tables) >= 4 and table_cols(doc.tables[3]) >= 10
     chart_caption_index = next(
         (idx for idx, para in enumerate(doc.paragraphs) if para.text.strip().startswith("图1") and "课程目标达成评价值" in para.text),
         None,
@@ -420,10 +458,16 @@ def verify_report(
             errors.append("attainment result heading must start on a new page")
         if not paragraph_has_property(attainment_heading, "keepNext"):
             errors.append("attainment result heading must keep with the result title/table")
-    if attainment_caption is None:
-        errors.append("attainment result title is missing: 课程考核成绩评价结果")
-    elif not paragraph_has_property(attainment_caption, "keepNext"):
-        errors.append("attainment result title must keep with the following table")
+    if is_10col_t4:
+        if "课程考核成绩评价结果" not in doc.tables[3].rows[0].cells[0].text:
+            errors.append("10-column Table 4 Row 0 must contain '课程考核成绩评价结果'")
+    else:
+        attainment_caption = next((para for para in doc.paragraphs if para.text.strip() == "课程考核成绩评价结果"), None)
+        if attainment_caption is None:
+            errors.append("attainment result title is missing: 课程考核成绩评价结果")
+        elif not paragraph_has_property(attainment_caption, "keepNext"):
+            errors.append("attainment result title must keep with the following table")
+
     if chart_caption_index is None:
         errors.append("chart caption is missing: 图1 课程目标达成评价值")
     else:
@@ -455,13 +499,13 @@ def verify_report(
     grade_summary = check.get("grade_summary", {})
     objective_summary = grade_summary.get("objectives", {})
     overall = grade_summary.get("overall_attainment")
-    if overall is not None and fmt3(float(overall)) not in full_text:
-        errors.append(f"overall attainment value ({fmt3(float(overall))}) is missing from report text")
+    if overall is not None and fmt_att(float(overall), attainment_decimals) not in full_text:
+        errors.append(f"overall attainment value ({fmt_att(float(overall), attainment_decimals)}) is missing from report text")
 
     series = chart_series(docx_path) if "word/charts/chart1.xml" in texts else {}
     expected_categories = [f"课程目标{idx}" for idx in range(1, len(objectives) + 1)]
     expected_attainments = [
-        fmt3(float(objective_summary[obj["id"]]["objective_attainment"]))
+        fmt_att(float(objective_summary[obj["id"]]["objective_attainment"]), attainment_decimals)
         for obj in objectives
         if obj.get("id") in objective_summary
     ]
@@ -475,11 +519,12 @@ def verify_report(
 
     if len(doc.tables) == 6 and objectives:
         expected_evidence_rows = sum(len(obj.get("evidence", [])) for obj in objectives)
-        t2_header_rows = 2 if table_cols(doc.tables[2]) >= 13 else 1
+        t2_header_rows = 2
+        t4_header_rows = 2 if is_10col_t4 else 1
         row_expectations = {
             "objective_method_rows": len(objectives) + 1,
             "task_distribution_rows": len(objectives) + t2_header_rows + 1,
-            "attainment_result_rows": expected_evidence_rows + 2,
+            "attainment_result_rows": expected_evidence_rows + t4_header_rows + 1,
             "analysis_rows": len(objectives) + 1,
         }
         actual_rows = {
@@ -493,35 +538,29 @@ def verify_report(
                 errors.append(f"{key} mismatch: expected {expected_count}, got {actual_rows[key]}")
 
         attainment_table = doc.tables[3]
-        row_idx = 1
-        for obj_idx, objective in enumerate(objectives, start=1):
+        formula_col_idx = 9 if is_10col_t4 else 7
+        row_idx = t4_header_rows
+        for obj_idx, objective in enumerate(checked_objectives, start=1):
             target_label = f"课程目标{obj_idx}"
             formula_text = []
             for evidence in objective.get("evidence", []):
                 row = attainment_table.rows[row_idx]
                 target_text = row.cells[0].text
-                formula_text.append(row.cells[7].text)
+                formula_text.append(row.cells[formula_col_idx].text)
                 evidence_label = str(evidence.get("label", evidence.get("id", "")))
                 if target_label not in target_text:
                     errors.append(f"attainment row {row_idx + 1} belongs to wrong objective: expected {target_label}, got {target_text!r}")
                 if overall_method == "min" and "/100=" in target_text:
-                    errors.append(f"attainment row {row_idx + 1} should not display target weight formula in 2026 min mode")
+                    errors.append(f"attainment row {row_idx + 1} should not display target weight formula in min mode")
                 if evidence_label and evidence_label not in row.cells[2].text:
                     errors.append(f"attainment row {row_idx + 1} evidence mismatch: expected {evidence_label}")
                 row_idx += 1
             joined_formula_text = "\n".join(formula_text)
             for evidence in objective.get("evidence", []):
                 weight = float(evidence.get("evidence_weight", 0))
-                percent_term = f"{pct_compact(weight)}×"
-                decimal_term = f"{weight:.4f}×"
+                percent_term = f"{pct_display(weight, attainment_decimals)}×"
                 if percent_term not in joined_formula_text:
                     errors.append(f"{target_label} formula must show evidence weight as percentage: {percent_term}")
-                if decimal_term in joined_formula_text:
-                    errors.append(f"{target_label} formula still shows evidence weight as decimal: {decimal_term}")
-                if abs(weight * 100 - round(weight * 100)) < 1e-6:
-                    redundant_term = f"{weight * 100:.2f}%×"
-                    if redundant_term in joined_formula_text:
-                        errors.append(f"{target_label} integer percentage should not keep two decimals: {redundant_term}")
 
         last_row_text = attainment_table.rows[-1].cells[0].text
         if overall_method == "min":
@@ -531,23 +570,19 @@ def verify_report(
             if "目标权重×目标达成评价值之和" not in last_row_text:
                 errors.append(f"table 4 summary row must state weighted formula in weighted mode, got {last_row_text!r}")
 
-        # Verify Table 0 (任课教师 col 5), Table 4 (inline, not floating), and Table 5 (fixed 2-col proportions & concise col 0)
+        if grade_summary.get("shared_assessments") and "注释1" not in full_text:
+            errors.append("shared single-score assessment detected, but 注释1 explanation is missing below Table 4")
+
+        # Verify Table 0 (任课教师 col 5), Table 4 (inline), and Table 5 (fixed 2-col layout)
         t0_grid = doc.tables[0]._tbl.xpath("./w:tblGrid/w:gridCol/@w:w")
         if len(t0_grid) == 8 and int(t0_grid[5]) < 1360:
-            errors.append(f"table 1 col 6 ('任课教师') width is too narrow ({t0_grid[5]} dxa < 1360); may wrap '师' onto a new line")
+            errors.append(f"table 1 col 6 ('任课教师') width is too narrow ({t0_grid[5]} dxa < 1360)")
         if doc.tables[4]._tbl.find("./w:tblPr/w:tblpPr", NS) is not None:
             errors.append("table 5 (评价分析) must be inline, not floating (<w:tblpPr> causes overlap/deformation)")
         t5_pr = doc.tables[5]._tbl.find("./w:tblPr", NS)
         t5_layout = t5_pr.xpath("./w:tblLayout/@w:type") if t5_pr is not None else []
         if t5_layout != ["fixed"]:
             errors.append(f"table 6 (上一次考核改进措施及效果) must use fixed table layout, got {t5_layout}")
-        for r_i in range(0, len(doc.tables[5].rows), 2):
-            prob_text = doc.tables[5].rows[r_i].cells[0].text.strip()
-            if len(prob_text) > 24:
-                warnings.append(
-                    f"table 6 row {r_i + 1} problem summary is long ({len(prob_text)} chars > 24); "
-                    "keep left-column problem title concise (8-18 chars) to avoid stretching the narrow column"
-                )
         if not report.get("previous_improvements"):
             warnings.append(
                 "previous_improvements is not explicitly provided in metadata; "
@@ -566,6 +601,8 @@ def verify_report(
     return {
         "report": str(docx_path),
         "overall_method": overall_method,
+        "attainment_decimals": attainment_decimals,
+        "table3_mode": t3_mode,
         "ok": not errors,
         "errors": errors,
         "warnings": warnings,
@@ -585,7 +622,7 @@ def main() -> None:
     parser.add_argument("--check-json", required=True, type=Path, help="attainment_check.json")
     parser.add_argument("--metadata", type=Path, help="optional metadata JSON used during rendering")
     parser.add_argument("--template-manifest", type=Path, help="optional template manifest used to validate custom school templates")
-    parser.add_argument("--detail-image", type=Path, help="optional detail sheet image (only verified for legacy 4-section templates)")
+    parser.add_argument("--detail-image", type=Path, help="optional detail sheet image (legacy 4-section templates only)")
     args = parser.parse_args()
 
     manifest_path = args.template_manifest

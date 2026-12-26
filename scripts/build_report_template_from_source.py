@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
-"""Build a clean blank Word report template from a user-provided source report.
+"""Build a clean 2026.12.24 blank Word report template from a source report.
 
-The source report is treated as the visual authority. This script removes leading
-attachment labels (such as "附件5"), blanks course-specific example values while
-preserving page setup, typography, and table geometry, and upgrades static chart
-images (such as in the 2026 Nanning template) into a clean, self-contained native
-Word bar chart with data labels and zero external Excel links.
+Upgrades any 2026 source report (such as the official template)
+into the canonical 2026.12.24 blank template:
+- 3 clean sections (Portrait -> Landscape -> Portrait, 2.0 cm uniform margins).
+- Removes leading attachment labels (e.g. "附件5").
+- Table 0 (6x8 fixed): keeps full assessment form prompt + widened '任课教师' col,
+  and adds the 2026.12.24 multi-class shared-report note right below Table 0.
+- Table 1 (4x4 fixed): updated 2026.12.24 column headers.
+- Table 2 (6x13 fixed): canonical 13-col exam distribution table (renderer also
+  supports automatic 9-col task distribution conversion for major-assignment courses).
+- Table 3 (12x10 fixed, 12472 dxa): upgraded 2026.12.24 10-column attainment result
+  table with course_share (%) and assessment_max columns + barrel-theory footer.
+- Native self-contained Word clustered bar chart (zero external links, y-axis 0..1.0).
+- Table 4 (4x4 inline fixed, non-floating) and Table 5 (4x2 inline fixed).
 """
 
 from __future__ import annotations
@@ -49,6 +57,23 @@ CHART_HEIGHT_EMU = 3657600
 CHART_REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"
 CHART_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"
 
+MULTI_CLASS_NOTE = "注：同一门课程有多个教学班，只需撰写一份课程达成度评价报告，由课程负责人组织任课教师共同完成。"
+
+# 10-column Table 3 (表4) geometry: total = 12472 dxa (exact 22.0 cm landscape usable width)
+TABLE4_COL_WIDTHS = [920, 2180, 1480, 800, 880, 780, 860, 880, 1092, 2600]
+TABLE4_HEADERS = [
+    "课程目标",
+    "评价依据",
+    "考核方式",
+    "各考核方式占比（%）",
+    "该考核方式在课程目标中的权重",
+    "该考核方式自身满分",
+    "该目标在本考核方式中所占的分值",
+    "实际平均得分",
+    "该目标在本考核中的达成值（实得分/目标分值）",
+    "课程目标最终达成值（各考核方式权重*达成值 之和）",
+]
+
 
 NATIVE_CHART_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
@@ -70,7 +95,7 @@ NATIVE_CHART_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
           <c:order val="0"/>
           <c:tx>
             <c:strRef>
-              <c:f>绘图!$B$1</c:f>
+              <c:f>柱状图!$B$1</c:f>
               <c:strCache>
                 <c:ptCount val="1"/>
                 <c:pt idx="0"><c:v>达成度</c:v></c:pt>
@@ -85,7 +110,7 @@ NATIVE_CHART_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
           <c:invertIfNegative val="0"/>
           <c:cat>
             <c:strRef>
-              <c:f>绘图!$A$2:$A$4</c:f>
+              <c:f>柱状图!$A$2:$A$4</c:f>
               <c:strCache>
                 <c:ptCount val="3"/>
                 <c:pt idx="0"><c:v>课程目标1</c:v></c:pt>
@@ -96,13 +121,13 @@ NATIVE_CHART_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
           </c:cat>
           <c:val>
             <c:numRef>
-              <c:f>绘图!$B$2:$B$4</c:f>
+              <c:f>柱状图!$B$2:$B$4</c:f>
               <c:numCache>
-                <c:formatCode>0.000</c:formatCode>
+                <c:formatCode>0.00</c:formatCode>
                 <c:ptCount val="3"/>
-                <c:pt idx="0"><c:v>0.000</c:v></c:pt>
-                <c:pt idx="1"><c:v>0.000</c:v></c:pt>
-                <c:pt idx="2"><c:v>0.000</c:v></c:pt>
+                <c:pt idx="0"><c:v>0.00</c:v></c:pt>
+                <c:pt idx="1"><c:v>0.00</c:v></c:pt>
+                <c:pt idx="2"><c:v>0.00</c:v></c:pt>
               </c:numCache>
             </c:numRef>
           </c:val>
@@ -112,7 +137,7 @@ NATIVE_CHART_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
           <c:order val="1"/>
           <c:tx>
             <c:strRef>
-              <c:f>绘图!$C$1</c:f>
+              <c:f>柱状图!$C$1</c:f>
               <c:strCache>
                 <c:ptCount val="1"/>
                 <c:pt idx="0"><c:v>期望值</c:v></c:pt>
@@ -127,7 +152,7 @@ NATIVE_CHART_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
           <c:invertIfNegative val="0"/>
           <c:cat>
             <c:strRef>
-              <c:f>绘图!$A$2:$A$4</c:f>
+              <c:f>柱状图!$A$2:$A$4</c:f>
               <c:strCache>
                 <c:ptCount val="3"/>
                 <c:pt idx="0"><c:v>课程目标1</c:v></c:pt>
@@ -138,7 +163,7 @@ NATIVE_CHART_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
           </c:cat>
           <c:val>
             <c:numRef>
-              <c:f>绘图!$C$2:$C$4</c:f>
+              <c:f>柱状图!$C$2:$C$4</c:f>
               <c:numCache>
                 <c:formatCode>0.00</c:formatCode>
                 <c:ptCount val="3"/>
@@ -216,6 +241,7 @@ NATIVE_CHART_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <c:axId val="721390367"/>
         <c:scaling>
           <c:orientation val="minMax"/>
+          <c:max val="1.0"/>
           <c:min val="0"/>
         </c:scaling>
         <c:delete val="0"/>
@@ -298,6 +324,187 @@ def first_run_rpr(paragraph):
     return None
 
 
+def make_run_element(text: str, *, font_name: str = "宋体", size_pt: float = 10.5, bold: bool = False):
+    r = OxmlElement("w:r")
+    rpr = OxmlElement("w:rPr")
+    rfonts = OxmlElement("w:rFonts")
+    rfonts.set(qn("w:ascii"), "Times New Roman")
+    rfonts.set(qn("w:hAnsi"), "Times New Roman")
+    rfonts.set(qn("w:eastAsia"), font_name)
+    rpr.append(rfonts)
+    if bold:
+        rpr.append(OxmlElement("w:b"))
+    sz = OxmlElement("w:sz")
+    sz.set(qn("w:val"), str(int(round(size_pt * 2))))
+    rpr.append(sz)
+    szcs = OxmlElement("w:szCs")
+    szcs.set(qn("w:val"), str(int(round(size_pt * 2))))
+    rpr.append(szcs)
+    r.append(rpr)
+    t = OxmlElement("w:t")
+    t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    t.text = text
+    r.append(t)
+    return r
+
+
+def make_cell_element(
+    text: str,
+    *,
+    width_dxa: int,
+    align: str = "center",
+    size_pt: float = 9.5,
+    bold: bool = False,
+    grid_span: int = 1,
+    v_merge: str | None = None,
+    shading: str | None = None,
+):
+    tc = OxmlElement("w:tc")
+    tc_pr = OxmlElement("w:tcPr")
+    tc_w = OxmlElement("w:tcW")
+    tc_w.set(qn("w:w"), str(width_dxa))
+    tc_w.set(qn("w:type"), "dxa")
+    tc_pr.append(tc_w)
+    if grid_span > 1:
+        gs = OxmlElement("w:gridSpan")
+        gs.set(qn("w:val"), str(grid_span))
+        tc_pr.append(gs)
+    if v_merge is not None:
+        vm = OxmlElement("w:vMerge")
+        if v_merge == "restart":
+            vm.set(qn("w:val"), "restart")
+        tc_pr.append(vm)
+    if shading:
+        shd = OxmlElement("w:shd")
+        shd.set(qn("w:val"), "clear")
+        shd.set(qn("w:color"), "auto")
+        shd.set(qn("w:fill"), shading)
+        tc_pr.append(shd)
+    va = OxmlElement("w:vAlign")
+    va.set(qn("w:val"), "center")
+    tc_pr.append(va)
+    tc.append(tc_pr)
+
+    lines = str(text).split("\n")
+    for line in lines:
+        p = OxmlElement("w:p")
+        p_pr = OxmlElement("w:pPr")
+        spacing = OxmlElement("w:spacing")
+        spacing.set(qn("w:before"), "20")
+        spacing.set(qn("w:after"), "20")
+        spacing.set(qn("w:line"), "240")
+        spacing.set(qn("w:lineRule"), "auto")
+        p_pr.append(spacing)
+        jc = OxmlElement("w:jc")
+        jc.set(qn("w:val"), align)
+        p_pr.append(jc)
+        p.append(p_pr)
+        if line:
+            p.append(make_run_element(line, size_pt=size_pt, bold=bold))
+        tc.append(p)
+    return tc
+
+
+def build_10col_table4_element():
+    """Construct a clean, fixed-layout 12x10 Table 3 (表4) matching 2026.12.24 spec."""
+    tbl = OxmlElement("w:tbl")
+    total_w = sum(TABLE4_COL_WIDTHS)
+
+    tbl_pr = OxmlElement("w:tblPr")
+    tbl_w = OxmlElement("w:tblW")
+    tbl_w.set(qn("w:w"), str(total_w))
+    tbl_w.set(qn("w:type"), "dxa")
+    tbl_pr.append(tbl_w)
+    jc = OxmlElement("w:jc")
+    jc.set(qn("w:val"), "center")
+    tbl_pr.append(jc)
+    borders = OxmlElement("w:tblBorders")
+    for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        b = OxmlElement(f"w:{side}")
+        b.set(qn("w:val"), "single")
+        b.set(qn("w:sz"), "4")
+        b.set(qn("w:space"), "0")
+        b.set(qn("w:color"), "000000")
+        borders.append(b)
+    tbl_pr.append(borders)
+    layout = OxmlElement("w:tblLayout")
+    layout.set(qn("w:type"), "fixed")
+    tbl_pr.append(layout)
+    cell_mar = OxmlElement("w:tblCellMar")
+    for side, val in (("top", "40"), ("bottom", "40"), ("left", "60"), ("right", "60")):
+        m = OxmlElement(f"w:{side}")
+        m.set(qn("w:w"), val)
+        m.set(qn("w:type"), "dxa")
+        cell_mar.append(m)
+    tbl_pr.append(cell_mar)
+    tbl.append(tbl_pr)
+
+    tbl_grid = OxmlElement("w:tblGrid")
+    for w in TABLE4_COL_WIDTHS:
+        gc = OxmlElement("w:gridCol")
+        gc.set(qn("w:w"), str(w))
+        tbl_grid.append(gc)
+    tbl.append(tbl_grid)
+
+    # Row 0: merged title row
+    tr0 = OxmlElement("w:tr")
+    tr0_pr = OxmlElement("w:trPr")
+    tr0_pr.append(OxmlElement("w:cantSplit"))
+    tr0_pr.append(OxmlElement("w:tblHeader"))
+    tr0.append(tr0_pr)
+    tr0.append(make_cell_element("课程考核成绩评价结果", width_dxa=total_w, align="center", size_pt=10.5, bold=True, grid_span=10))
+    tbl.append(tr0)
+
+    # Row 1: 10-column header row
+    tr1 = OxmlElement("w:tr")
+    tr1_pr = OxmlElement("w:trPr")
+    tr1_pr.append(OxmlElement("w:cantSplit"))
+    tr1_pr.append(OxmlElement("w:tblHeader"))
+    tr1.append(tr1_pr)
+    for w, header in zip(TABLE4_COL_WIDTHS, TABLE4_HEADERS):
+        tr1.append(make_cell_element(header, width_dxa=w, align="center", size_pt=9.0, bold=True))
+    tbl.append(tr1)
+
+    # Rows 2..10: 3 objectives x 3 default evidences
+    default_methods = ["期末考核", "平时作业", "课堂表现"]
+    for obj_no in range(1, 4):
+        for m_idx, method_name in enumerate(default_methods):
+            tr = OxmlElement("w:tr")
+            tr_pr = OxmlElement("w:trPr")
+            tr_pr.append(OxmlElement("w:cantSplit"))
+            tr.append(tr_pr)
+            vm = "restart" if m_idx == 0 else "continue"
+            tr.append(make_cell_element(f"课程目标{obj_no}" if m_idx == 0 else "", width_dxa=TABLE4_COL_WIDTHS[0], align="center", size_pt=9.5, v_merge=vm))
+            tr.append(make_cell_element(f"【填写课程目标{obj_no}评价依据】" if m_idx == 0 else "", width_dxa=TABLE4_COL_WIDTHS[1], align="left", size_pt=9.5, v_merge=vm))
+            tr.append(make_cell_element(method_name, width_dxa=TABLE4_COL_WIDTHS[2], align="center", size_pt=9.5))
+            tr.append(make_cell_element("【占比】", width_dxa=TABLE4_COL_WIDTHS[3], align="center", size_pt=9.5))
+            tr.append(make_cell_element("【权重】", width_dxa=TABLE4_COL_WIDTHS[4], align="center", size_pt=9.5))
+            tr.append(make_cell_element("【自身满分】", width_dxa=TABLE4_COL_WIDTHS[5], align="center", size_pt=9.5))
+            tr.append(make_cell_element("【所占分值】", width_dxa=TABLE4_COL_WIDTHS[6], align="center", size_pt=9.5))
+            tr.append(make_cell_element("【实际平均得分】", width_dxa=TABLE4_COL_WIDTHS[7], align="center", size_pt=9.5))
+            tr.append(make_cell_element("【该项达成值】", width_dxa=TABLE4_COL_WIDTHS[8], align="center", size_pt=9.5))
+            tr.append(make_cell_element("【最终达成值及计算式】" if m_idx == 0 else "", width_dxa=TABLE4_COL_WIDTHS[9], align="center", size_pt=9.0, v_merge=vm))
+            tbl.append(tr)
+
+    # Row 11: barrel-theory summary row
+    tr_end = OxmlElement("w:tr")
+    tr_end_pr = OxmlElement("w:trPr")
+    tr_end_pr.append(OxmlElement("w:cantSplit"))
+    tr_end.append(tr_end_pr)
+    tr_end.append(
+        make_cell_element(
+            "整体课程目标达成值（按照木桶理论，取达成的最小值）=【整体达成值】",
+            width_dxa=total_w,
+            align="center",
+            size_pt=10.0,
+            bold=True,
+            grid_span=10,
+        )
+    )
+    tbl.append(tr_end)
+    return tbl
+
+
 def set_cell_preserve_style(cell, text: str) -> None:
     p0 = cell.paragraphs[0]
     ppr_copy = deepcopy(p0._p.pPr) if p0._p.pPr is not None else None
@@ -370,13 +577,6 @@ def set_cell_align_and_size(cell, *, align: str | None = None, size_pt: float | 
 
 
 def fix_table0_column_widths(table) -> None:
-    """Prevent '任课教师' in Table 0 col 5 from wrapping '师' onto a second line.
-
-    Official 2026 grid is [968, 749, 1005, 1434, 627, 1200, 1443, 939] (total 8365)
-    with autofit layout. Widening col 5 from 1200 -> 1420 and adjusting col 6 from
-    1443 -> 1223 keeps total width (8365) and R4 merged col 5+6 width (2643) identical
-    while fixing table layout to 'fixed' so '任课教师' always stays on one line.
-    """
     tbl = table._tbl
     tbl_grid = tbl.find(qn("w:tblGrid"))
     if tbl_grid is None:
@@ -385,16 +585,25 @@ def fix_table0_column_widths(table) -> None:
     if len(grid_cols) != 8:
         return
     widths = [int(gc.get(qn("w:w")) or 0) for gc in grid_cols]
-    if widths[5] >= 1400:
-        return
-    delta = 1420 - widths[5]
-    if widths[6] - delta < 1000:
-        return
-    new_widths = list(widths)
-    new_widths[5] += delta
-    new_widths[6] -= delta
-    for gc, w in zip(grid_cols, new_widths):
-        gc.set(qn("w:w"), str(w))
+    if widths[5] < 1400 and widths[6] - (1420 - widths[5]) >= 1000:
+        delta = 1420 - widths[5]
+        new_widths = list(widths)
+        new_widths[5] += delta
+        new_widths[6] -= delta
+        for gc, w in zip(grid_cols, new_widths):
+            gc.set(qn("w:w"), str(w))
+        for tr in tbl.findall(qn("w:tr")):
+            col_idx = 0
+            for tc in tr.findall(qn("w:tc")):
+                tc_pr = tc.find(qn("w:tcPr"))
+                gs_el = tc_pr.find(qn("w:gridSpan")) if tc_pr is not None else None
+                span = int(gs_el.get(qn("w:val"))) if gs_el is not None else 1
+                tc_width = sum(new_widths[col_idx : col_idx + span])
+                if tc_pr is not None:
+                    tc_w = tc_pr.find(qn("w:tcW"))
+                    if tc_w is not None:
+                        tc_w.set(qn("w:w"), str(tc_width))
+                col_idx += span
 
     tbl_pr = tbl.find(qn("w:tblPr"))
     if tbl_pr is not None:
@@ -404,28 +613,8 @@ def fix_table0_column_widths(table) -> None:
             tbl_pr.append(layout)
         layout.set(qn("w:type"), "fixed")
 
-    for tr in tbl.findall(qn("w:tr")):
-        col_idx = 0
-        for tc in tr.findall(qn("w:tc")):
-            tc_pr = tc.find(qn("w:tcPr"))
-            gs_el = tc_pr.find(qn("w:gridSpan")) if tc_pr is not None else None
-            span = int(gs_el.get(qn("w:val"))) if gs_el is not None else 1
-            tc_width = sum(new_widths[col_idx : col_idx + span])
-            if tc_pr is not None:
-                tc_w = tc_pr.find(qn("w:tcW"))
-                if tc_w is not None:
-                    tc_w.set(qn("w:w"), str(tc_width))
-            col_idx += span
-
 
 def normalize_section5_tables(table4, table5) -> None:
-    """Fix floating Table 4 (表5 评价分析) and autofit Table 5 (表6 改进措施及效果).
-
-    In the 2026 official source file, Table 4 has a floating <w:tblpPr> anchor and
-    autofit layout, and Table 5 has tblW=0 autofit with a 1157 dxa col 0. Converting
-    both to clean inline fixed-layout tables prevents page deformation and overlap.
-    """
-    # --- Table 4 (表5: 4 cols, total 8280 dxa) ---
     tbl4 = table4._tbl
     pr4 = tbl4.find(qn("w:tblPr"))
     if pr4 is not None:
@@ -463,7 +652,6 @@ def normalize_section5_tables(table4, table5) -> None:
         if tr_pr.find(qn("w:cantSplit")) is None:
             tr_pr.append(OxmlElement("w:cantSplit"))
 
-    # --- Table 5 (表6: 2 cols, total 8237 dxa -> 1600 + 6637 fixed) ---
     tbl5 = table5._tbl
     new_w5 = [1600, 6637]
     pr5 = tbl5.find(qn("w:tblPr"))
@@ -537,13 +725,33 @@ def remove_paragraph(paragraph) -> None:
         parent.remove(paragraph._p)
 
 
+def ensure_multi_class_note_after_table0(doc: Document) -> None:
+    if any("同一门课程有多个教学班" in p.text for p in doc.paragraphs):
+        return
+    t0_el = doc.tables[0]._tbl
+    p = OxmlElement("w:p")
+    p_pr = OxmlElement("w:pPr")
+    spacing = OxmlElement("w:spacing")
+    spacing.set(qn("w:before"), "60")
+    spacing.set(qn("w:after"), "60")
+    p_pr.append(spacing)
+    p.append(p_pr)
+    p.append(make_run_element(MULTI_CLASS_NOTE, size_pt=10.5, bold=False))
+    t0_el.addnext(p)
+
+
 def blank_paragraphs(doc: Document, *, strip_institution: bool) -> None:
-    # Remove leading attachment label (e.g. "附件5") if present before title.
     if doc.paragraphs and re.match(r"^附件\s*\d+$", doc.paragraphs[0].text.strip()):
         remove_paragraph(doc.paragraphs[0])
 
+    # Remove redundant external caption '课程考核成绩评价结果' right before Table 3
+    # because the 2026.12.24 10-col Table 3 puts '课程考核成绩评价结果' as Row 0 inside the table.
+    to_remove = []
     for para in doc.paragraphs:
         text = para.text.strip()
+        if text == "课程考核成绩评价结果":
+            to_remove.append(para)
+            continue
         if "课程目标达成评价报告" in text:
             rpr = first_run_rpr(para)
             clear_paragraph_runs(para)
@@ -576,6 +784,9 @@ def blank_paragraphs(doc: Document, *, strip_institution: bool) -> None:
             r_opts.font.size = Pt(10.5)
             r_opts.underline = True
 
+    for para in to_remove:
+        remove_paragraph(para)
+
 
 def blank_tables(doc: Document) -> None:
     tables = doc.tables
@@ -602,16 +813,21 @@ def blank_tables(doc: Document) -> None:
     set_cell_preserve_style(t.cell(4, 7), "【期望值】")
     set_cell_preserve_style(t.cell(5, 2), "【评价责任人】")
     set_cell_preserve_style(t.cell(5, 4), "【评价参与人】")
+    ensure_multi_class_note_after_table0(doc)
 
-    # Table 1: 课程目标及评价方法表 (4 x 4)
+    # Table 1: 课程目标及评价方法表 (4 x 4) — update column headers to 2026.12.24 wording
     t = tables[1]
+    set_cell_preserve_style(t.cell(0, 0), "课程目标")
+    set_cell_preserve_style(t.cell(0, 1), "支撑毕业要求（指标点）")
+    set_cell_preserve_style(t.cell(0, 2), "考核内容")
+    set_cell_preserve_style(t.cell(0, 3), "考核方式（作业、课程表现及表1中所列举的各项）")
     for idx in range(1, len(t.rows)):
         set_cell_with_bold_prefix(t.cell(idx, 0), f"课程目标{idx}：", f"【填写课程目标{idx}文本】", align="left", size_pt=10.5)
         set_cell_with_bold_prefix(t.cell(idx, 1), "", f"【填写课程目标{idx}支撑的毕业要求指标点】", align="left", size_pt=10.5)
         set_cell_with_bold_prefix(t.cell(idx, 2), "", f"【填写课程目标{idx}对应的考核内容】", align="left", size_pt=10.5)
         set_cell_with_bold_prefix(t.cell(idx, 3), "", f"【填写课程目标{idx}对应的考核方式】", align="center", size_pt=10.5)
 
-    # Table 2: 课程目标期末考试分布表 (2026: 6 x 13 with 2-row header; legacy: 5 x 9)
+    # Table 2: 课程目标期末考试分布表 (6 x 13)
     t = tables[2]
     t2_cols = max(len(r.cells) for r in t.rows)
     if t2_cols >= 13 and len(t.rows) >= 4:
@@ -637,85 +853,13 @@ def blank_tables(doc: Document) -> None:
         for pair_idx in range(5):
             set_cell_preserve_style(t.cell(total_row, 3 + pair_idx * 2), "")
             set_cell_preserve_style(t.cell(total_row, 4 + pair_idx * 2), "【分值合计】")
-    else:
-        for idx in range(1, len(t.rows) - 1):
-            set_cell_preserve_style(t.cell(idx, 0), f"课程目标{idx}")
-            set_cell_preserve_style(t.cell(idx, 1), f"【填写目标{idx}考核题型/任务】")
-            set_cell_preserve_style(t.cell(idx, 2), "【考分】")
-            for sub_idx in range(3):
-                set_cell_preserve_style(t.cell(idx, 3 + sub_idx * 2), f"【题型/子任务{sub_idx + 1}】")
-                set_cell_preserve_style(t.cell(idx, 4 + sub_idx * 2), "【分值】")
-        total_row = len(t.rows) - 1
-        set_cell_preserve_style(t.cell(total_row, 1), "—")
-        set_cell_preserve_style(t.cell(total_row, 2), "100")
-        for sub_idx in range(3):
-            set_cell_preserve_style(t.cell(total_row, 4 + sub_idx * 2), "【分值合计】")
 
-    # Table 3: 课程考核成绩评价结果表 (2026: 11 x 8, no target weight; legacy: 10 x 8)
-    t = tables[3]
-    is_2026_table4 = "目标权重" not in t.cell(0, 0).text
-    body_end = len(t.rows) - 1
-    if is_2026_table4:
-        # Detect vertical merge groups from col 0 so we respect source template blocks
-        obj_no = 0
-        default_methods = ["期末考核", "平时作业", "课堂表现"]
-        method_idx = 0
-        for row_idx in range(1, body_end):
-            tr = t.rows[row_idx]._tr
-            tc0 = tr.tc_lst[0]
-            vm = tc0.tcPr.find(qn("w:vMerge")) if tc0.tcPr is not None else None
-            is_continue = vm is not None and vm.get(qn("w:val")) in (None, "continue")
-            if not is_continue:
-                obj_no += 1
-                method_idx = 0
-                set_cell_preserve_style(t.cell(row_idx, 0), f"课程目标{obj_no}")
-                set_cell_align_and_size(t.cell(row_idx, 0), align="center", size_pt=12)
-                set_cell_preserve_style(t.cell(row_idx, 1), f"【填写课程目标{obj_no}评价依据】")
-                set_cell_align_and_size(t.cell(row_idx, 1), align="left", size_pt=12)
-                set_cell_preserve_style(t.cell(row_idx, 7), "【目标达成评价值及计算式】")
-                set_cell_align_and_size(t.cell(row_idx, 7), align="center", size_pt=10.5)
-            method_label = default_methods[method_idx % len(default_methods)]
-            method_idx += 1
-            set_cell_preserve_style(t.cell(row_idx, 2), method_label)
-            set_cell_align_and_size(t.cell(row_idx, 2), align="center", size_pt=12)
-            set_cell_preserve_style(t.cell(row_idx, 3), "【评价依据权重】")
-            set_cell_align_and_size(t.cell(row_idx, 3), align="center", size_pt=12)
-            set_cell_preserve_style(t.cell(row_idx, 4), "【目标分值】")
-            set_cell_align_and_size(t.cell(row_idx, 4), align="center", size_pt=12)
-            set_cell_preserve_style(t.cell(row_idx, 5), "【实际平均分】")
-            set_cell_align_and_size(t.cell(row_idx, 5), align="center", size_pt=12)
-            set_cell_preserve_style(t.cell(row_idx, 6), "【评价依据达成值】")
-            set_cell_align_and_size(t.cell(row_idx, 6), align="center", size_pt=12)
-        set_cell_preserve_style(
-            t.cell(body_end, 0),
-            "整体课程目标达成值（按照木桶理论，取达成的最小值）=【整体达成值】",
-        )
-    else:
-        template_rows = [
-            ("课程目标1（【目标权重计算式】）", "【填写目标1评价依据】", "课堂表现"),
-            ("课程目标1（【目标权重计算式】）", "【填写目标1评价依据】", "平时作业"),
-            ("课程目标1（【目标权重计算式】）", "【填写目标1评价依据】", "期末考试/课程设计"),
-            ("课程目标2（【目标权重计算式】）", "【填写目标2评价依据】", "课堂表现"),
-            ("课程目标2（【目标权重计算式】）", "【填写目标2评价依据】", "平时作业"),
-            ("课程目标2（【目标权重计算式】）", "【填写目标2评价依据】", "期末考试/课程设计"),
-            ("课程目标3（【目标权重计算式】）", "【填写目标3评价依据】", "课堂表现/作业"),
-            ("课程目标3（【目标权重计算式】）", "【填写目标3评价依据】", "实验/实训"),
-        ]
-        for row_idx, values in enumerate(template_rows[: body_end - 1], start=1):
-            set_cell_preserve_style(t.cell(row_idx, 0), values[0])
-            set_cell_preserve_style(t.cell(row_idx, 1), values[1])
-            set_cell_preserve_style(t.cell(row_idx, 2), values[2])
-            set_cell_preserve_style(t.cell(row_idx, 3), "【评价依据权重】")
-            set_cell_preserve_style(t.cell(row_idx, 4), "【目标分值】")
-            set_cell_preserve_style(t.cell(row_idx, 5), "【实际平均分】")
-            set_cell_preserve_style(t.cell(row_idx, 6), "【评价依据达成值】")
-            set_cell_preserve_style(t.cell(row_idx, 7), "【目标达成评价值及计算式】")
-        set_cell_preserve_style(
-            t.cell(body_end, 0),
-            "整体课程目标达成值（各个目标：目标权重×目标达成评价值之和）=【整体达成值计算式】",
-        )
+    # Table 3: Replace with canonical 2026.12.24 12x10 fixed-layout table
+    old_t3 = tables[3]._tbl
+    new_t3 = build_10col_table4_element()
+    old_t3.getparent().replace(old_t3, new_t3)
 
-    # Table 4: 课程考核成绩评价分析表 (4 x 4)
+    # Table 4 & Table 5: normalize to inline fixed layout and blank placeholders
     normalize_section5_tables(tables[4], tables[5])
     t = tables[4]
     for idx in range(1, len(t.rows)):
@@ -724,7 +868,6 @@ def blank_tables(doc: Document) -> None:
         set_cell_preserve_style(t.cell(idx, 2), f"【填写课程目标{idx}存在问题】")
         set_cell_preserve_style(t.cell(idx, 3), f"【填写课程目标{idx}改进建议】")
 
-    # Table 5: 针对上一次考核存在的问题采取的改进措施及效果 (4 x 2)
     t = tables[5]
     for idx in range(len(t.rows)):
         problem_no = idx // 2 + 1
@@ -754,8 +897,7 @@ def find_font() -> str | None:
 def make_placeholder_png(width: int, height: int) -> bytes:
     image = Image.new("RGB", (width, height), "white")
     draw = ImageDraw.Draw(image)
-    border = (120, 120, 120)
-    draw.rectangle([0, 0, width - 1, height - 1], outline=border, width=3)
+    draw.rectangle([0, 0, width - 1, height - 1], outline=(120, 120, 120), width=3)
     draw.line([0, 80, width, 80], fill=(220, 220, 220), width=2)
     text = "课程目标达成值计算及分数明细截图占位"
     font_path = find_font()
@@ -786,26 +928,8 @@ def set_cache_points(cache, values: list[str]) -> None:
 
 
 def patch_chart_xml(xml_bytes: bytes) -> bytes:
-    root = etree.fromstring(xml_bytes)
-    for external_data in root.xpath(".//c:externalData", namespaces=NS):
-        external_data.getparent().remove(external_data)
-
-    categories = ["课程目标1", "课程目标2", "课程目标3"]
-    series_values = [["0.000", "0.000", "0.000"], ["0.70", "0.70", "0.70"]]
-    series_names = ["达成度", "期望值"]
-    for idx, ser in enumerate(root.xpath(".//c:ser", namespaces=NS)):
-        name = series_names[idx] if idx < len(series_names) else f"系列{idx + 1}"
-        values = series_values[idx] if idx < len(series_values) else ["0.000", "0.000", "0.000"]
-        str_cache = ser.find(".//c:tx//c:strCache", namespaces=NS)
-        if str_cache is not None:
-            set_cache_points(str_cache, [name])
-        cat_cache = ser.find(".//c:cat//c:strCache", namespaces=NS)
-        if cat_cache is not None:
-            set_cache_points(cat_cache, categories)
-        num_cache = ser.find(".//c:val//c:numCache", namespaces=NS)
-        if num_cache is not None:
-            set_cache_points(num_cache, values)
-    return etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+    # Always standardize to the clean self-contained native chart XML (0..1.0 y-axis, zero external links)
+    return NATIVE_CHART_XML
 
 
 def patch_chart_rels(xml_bytes: bytes) -> bytes:
@@ -864,7 +988,6 @@ def scrub_app_xml(xml_bytes: bytes) -> bytes:
 def upgrade_static_chart_image_to_native_chart(
     doc_xml: bytes, rels_xml: bytes, content_types_xml: bytes
 ) -> tuple[bytes, bytes, bytes, list[str], dict[str, bytes]]:
-    """Replace the static picture before 图1 with a native Word chart object."""
     doc_root = etree.fromstring(doc_xml)
     rels_root = etree.fromstring(rels_xml)
     ct_root = etree.fromstring(content_types_xml)
@@ -916,7 +1039,6 @@ def upgrade_static_chart_image_to_native_chart(
         override.set("PartName", "/word/charts/chart1.xml")
         override.set("ContentType", CHART_CONTENT_TYPE)
 
-    # Clear runs in target_p (keep pPr) and insert a centered native chart drawing
     for child in list(target_p):
         if child.tag != f"{{{W_NS}}}pPr":
             target_p.remove(child)
@@ -980,13 +1102,11 @@ def patch_package(docx_path: Path) -> None:
                 replacements["word/charts/_rels/chart1.xml.rels"] = patch_chart_rels(
                     zf.read("word/charts/_rels/chart1.xml.rels")
                 )
-            # Legacy 4-section template with detail-image PNG slot in Section 6
             png_names = [n for n in names if n.startswith("word/media/") and n.lower().endswith(".png")]
             if png_names:
                 image = Image.open(io.BytesIO(zf.read(png_names[0])))
                 replacements[png_names[0]] = make_placeholder_png(*image.size)
         else:
-            # 2026 template where 图1 is a static image -> upgrade to native Word chart
             new_doc, new_rels, new_ct, removed_media, added_parts = upgrade_static_chart_image_to_native_chart(
                 zf.read("word/document.xml"),
                 zf.read("word/_rels/document.xml.rels"),
@@ -1018,15 +1138,20 @@ def build_manifest(docx_path: Path) -> dict[str, object]:
     chart_ref_count = len(doc_root.xpath(".//c:chart", namespaces=NS))
     image_ref_count = len(doc_root.xpath(".//a:blip", namespaces=NS))
     has_section6 = "六、课程目标达成值计算及分数明细" in "\n".join(p.text for p in doc.paragraphs)
-    t3_cols = max(len(r.cells) for r in doc.tables[2].rows) if len(doc.tables) >= 3 else 0
-    is_2026 = len(doc.sections) == 3 and t3_cols >= 13 and not has_section6
+    t4_cols = max(len(r.cells) for r in doc.tables[3].rows) if len(doc.tables) >= 4 else 0
+    if len(doc.sections) == 3 and t4_cols == 10 and not has_section6:
+        version = "2026.12.24"
+    elif len(doc.sections) == 3 and not has_section6:
+        version = "2026"
+    else:
+        version = "legacy"
     try:
         manifest_template_path = str(docx_path.resolve().relative_to(SKILL_ROOT.resolve()))
     except ValueError:
         manifest_template_path = docx_path.name
     return {
         "template": manifest_template_path,
-        "template_version": "2026" if is_2026 else "legacy",
+        "template_version": version,
         "sections": len(doc.sections),
         "section_page_setup": [
             {
@@ -1089,7 +1214,7 @@ def main() -> None:
         blank_tables(doc)
         props = doc.core_properties
         props.title = "课程目标达成评价报告空模板"
-        props.subject = "course-attainment-report-general template (2026)"
+        props.subject = "course-attainment-report template (2026.12.24)"
         props.author = ""
         props.last_modified_by = ""
         props.comments = ""

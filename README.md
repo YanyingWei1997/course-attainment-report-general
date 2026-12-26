@@ -1,21 +1,19 @@
-# 通用课程目标达成度报告 Skill（2026 版）
+# 通用课程目标达成度报告 Skill（2026.12.24 优化版）
 
-这个仓库保存一个可复用的技能：`course-attainment-report-general`。它用于根据课程大纲、考核审核材料、成绩登分册和 2026 版报告模板，生成：
+这个仓库保存一个可复用的技能：`course-attainment-report-general`。它用于根据课程教学大纲、考核合理性审核材料、成绩明细（或各班汇总成绩）和 2026.12.24 优化版报告模板，生成：
 
-- 课程目标达成值计算及分数明细 Excel（独立无公式数值版）
-- 课程目标达成评价报告 Word（2026 版 3-section 结构、13 列表 3、原生可编辑 Word 柱状图）
-- 配置与成绩校验结果（默认 2026 木桶理论 `min`，可选切回旧版 `weighted` 加权求和）
+- **可核验 Excel 计算表**：`达成度计算`（按考核方式分列 + 顶部 10 行汇总 + `班级` 列 + 活公式，支持期末大作业共用总分合并与期末分题型独立列两种形态）+ `柱状图`（可选 `--include-result-sheet` 附带表 4 核对页、`--values-only` 导纯数值版）
+- **Word 课程目标达成评价报告**：3-section 结构、双模式表 3（13 列考试题型分布 / 9 列大作业子任务分布）、10 列固定列宽表 4（含大纲占比、目标内归一化权重、自身满分、目标所占分值及自动 `注释1`）、零外链原生可编辑 Word 柱状图
+- **配置与成绩校验结果**：默认木桶理论 `min`、达成值 2 位小数（支持切回 3 位小数与旧版 `weighted` 加权求和）
 
-该版本是通用流程仓库，不绑定任何固定学校。学校名、学院名、开课单位、教研室、课程类别、考核形式等内容都应来自本次材料、`config.json` 或 `report_metadata.json`。
+该版本是**院校中立的通用流程仓库**，不绑定任何固定学校名称，也不提交任何学校专属模板、真实学生名单、成绩明细或个人隐私信息。
 
-注意：这个通用仓库只提交已脱敏的 2026 示例空模板，便于克隆后直接测试流程；不提交任何学校专属模板、真实课程材料、真实学生名单或成绩数据。
+## 2026.12.24 核心更新
 
-## 2026 版核心更新
-
-- **整体达成度默认采用木桶理论（`overall_method: "min"`）**：取各课程目标达成评价值的最小值，不再强制要求跨目标权重配平，仅强制要求各 M 内部评价依据权重之和为 100%；如需旧版加权汇总，可通过 `"overall_method": "weighted"` 或 `--overall-method weighted` 切换。
-- **Word 模板升级为 3-section 结构**：竖向 → 横向 → 竖向，保留 6 个表（表 3 升级为 13 列双行表头期末考试分布表，表 4 取消默认目标权重公式并改为木桶理论汇总），移除旧版第六部分明细截图页，`--detail-image` 改为可选。
-- **`图1` 为原生可编辑 Word 柱状图**：蓝橙双色、顶部自动显示数值标签、底部图例、无外部 Excel 链接。
-- **精度统一**：表 4 达成值、图 1 达成度及 Excel 达成度汇总统一保留 3 位小数，实际平均分与学生成绩保留 2 位小数。
+- **两级权重溯源与 10 列表 4**：新增教学大纲 `各考核方式占比（%）`（`course_share`，全课程合计 100%）自动归一化换算目标内权重，并拆清 `该考核方式自身满分` 与 `该目标在本考核方式中所占的分值`；1 对多单一总评分考核方式自动按比例拆分分值与平均分，并在表 4 下方生成 `注释1`。
+- **Excel 计算表按考核方式重构**：顶部 10 行集中展示各目标最终达成值、木桶法整体达成值与考核项指标，新增 `班级` 列，支持全年级学生明细（`student_list`）和多班均值人数加权汇总（`class_summary`），默认保留活公式方便核查。
+- **表 3 考试 / 大作业双形态自动切换**：笔试/机考课自动渲染 13 列题型分布表（`exam`），期末大作业/课程设计/实训课自动渲染 9 列子任务分布表（`task`）。
+- **排版加固与 OBE 写作闭环**：锁定表 1/表 4/表 5/表 6 固定列宽与内联排版（杜绝浮动重叠与列宽变形），原生柱状图纵轴标准 `0~1.0` 零外链；完善定量+定性嵌入与跨年度持续改进写作规范。
 
 ## 文件结构
 
@@ -46,7 +44,7 @@ course-attainment-report-general/
 
 ## 安装依赖
 
-建议使用 Python 3.10 以上版本：
+建议使用 Python 3.10 及以上版本：
 
 ```bash
 pip install -r requirements.txt
@@ -54,7 +52,7 @@ pip install -r requirements.txt
 
 ## 快速开始
 
-准备一个中文交付文件夹：
+准备中文交付目录：
 
 ```text
 课程目标达成度报告生成结果_YYYYMMDD/
@@ -65,7 +63,7 @@ pip install -r requirements.txt
 └── 报告/
 ```
 
-1. 校验课程目标配置与成绩（默认 `min` 木桶理论）：
+1. 校验配置与成绩（默认木桶理论 `min`、2 位小数）：
 
 ```bash
 python scripts/check_attainment_config.py 配置数据/config.json \
@@ -73,7 +71,7 @@ python scripts/check_attainment_config.py 配置数据/config.json \
   --out-dir 校验结果/配平校验
 ```
 
-2. 生成独立 Excel 计算表（无公式数值版）：
+2. 生成 2026.12.24 版 Excel 计算表（默认活公式；加 `--values-only` 导纯数值版，加 `--include-result-sheet` 附带表 4 核对页）：
 
 ```bash
 python scripts/render_attainment_template.py 配置数据/config.json \
@@ -81,7 +79,7 @@ python scripts/render_attainment_template.py 配置数据/config.json \
   --output 计算表/课程目标达成值计算及分数明细.xlsx
 ```
 
-3. 生成 2026 版 Word 报告：
+3. 生成 Word 报告（自动适配 13 列考试表 3 或 9 列任务表 3）：
 
 ```bash
 python scripts/render_report_template.py 配置数据/config.json \
@@ -101,54 +99,53 @@ python scripts/verify_report_output.py 报告/课程目标达成评价报告.doc
 
 校验结果必须满足 `ok: true` 且 `errors: []`。
 
-## 配置文件最小示例
+## 配置最小示例（支持 `course_share` 自动归一化）
 
 ```json
 {
   "overall_method": "min",
+  "attainment_decimals": 2,
+  "table3_mode": "exam",
   "course": {
     "name": "示例课程名称",
     "code": "COURSE-CODE",
     "term": "2026-2027-1",
     "teacher": "任课教师姓名",
-    "classes": "专业年级班级"
+    "classes": "2024级某专业1-4班"
   },
-  "exam_question_types": ["选择题", "填空题", "计算题"],
+  "exam_question_types": ["选择题", "填空题", "综合题"],
   "objectives": [
     {
       "id": "M1",
       "name": "课程目标1：填写课程目标文本。",
-      "graduation_requirement": "填写支撑的毕业要求指标点。",
+      "graduation_requirement": "1.2 填写支撑的毕业要求指标点。",
       "assessment_content": "填写考核内容。",
-      "assessment_method": "期末考核\n平时作业\n课堂表现",
-      "assessment_task": "选择题",
+      "assessment_method": "1.平时作业\n2.期末考试",
+      "expected_attainment": 0.70,
       "exam_items": [
-        {"type": "选择题", "question_no": "一、1-10", "score": 30}
+        {"type": "选择题", "question_no": "一、1-10", "score": 30},
+        {"type": "填空题", "question_no": "二、1-5", "score": 10}
       ],
       "evidence": [
         {
-          "id": "final_exam",
-          "label": "期末考核",
-          "evidence_weight": 0.7,
-          "target_score": 30,
-          "raw_column": "M1期末考核",
-          "raw_max": 30
-        },
-        {
-          "id": "homework",
+          "id": "hw1",
           "label": "平时作业",
-          "evidence_weight": 0.2,
-          "target_score": 40,
-          "raw_column": "M1平时作业",
-          "raw_max": 100
+          "assessment_group": "平时成绩",
+          "course_share": 0.15,
+          "assessment_max": 100,
+          "target_score": 100,
+          "raw_max": 100,
+          "raw_column": "平时作业"
         },
         {
-          "id": "classroom",
-          "label": "课堂表现",
-          "evidence_weight": 0.1,
-          "target_score": 40,
-          "raw_column": "M1课堂表现",
-          "raw_max": 100
+          "id": "final_choice",
+          "label": "期末考试选择题",
+          "assessment_group": "期末考试",
+          "course_share": 0.25,
+          "assessment_max": 100,
+          "target_score": 30,
+          "raw_max": 30,
+          "raw_column": "期末选择题"
         }
       ]
     }
@@ -156,39 +153,19 @@ python scripts/verify_report_output.py 报告/课程目标达成评价报告.doc
 }
 ```
 
-## 核心计算口径
+完整双形态示例（考试型 + 大作业共用总分型 + 多班汇总 CSV）见 [references/config-schema.md](references/config-schema.md)。
 
-```text
-评价依据实得分 = 原始分 / 原始满分 × 目标分值
-评价依据达成值 = 评价依据平均实得分 / 目标分值
-课程目标达成评价值 = sum(评价依据达成值 × 评价依据权重)
-整体课程目标达成值（默认 min 木桶理论） = min(各课程目标达成评价值)
-整体课程目标达成值（可选 weighted 模式） = sum(课程目标达成评价值 × 目标权重)
-```
-
-## 学习外校模板
+## 学习自定义院校模板
 
 ```bash
-python scripts/build_report_template_from_source.py 外校课程目标达成报告.docx \
+python scripts/build_report_template_from_source.py 本校报告模板.docx \
   --output templates/课程目标达成评价报告_空模板_某校版.docx \
   --manifest references/report-template-manifest_某校版.json
 
 python scripts/verify_report_template.py templates/课程目标达成评价报告_空模板_某校版.docx \
   --manifest references/report-template-manifest_某校版.json
-
-python scripts/render_report_template.py 配置数据/config.json \
-  --check-json 校验结果/配平校验/attainment_check.json \
-  --metadata 配置数据/report_metadata.json \
-  --template templates/课程目标达成评价报告_空模板_某校版.docx \
-  --output 报告/课程目标达成评价报告.docx
-
-python scripts/verify_report_output.py 报告/课程目标达成评价报告.docx \
-  --config 配置数据/config.json \
-  --check-json 校验结果/配平校验/attainment_check.json \
-  --metadata 配置数据/report_metadata.json \
-  --template-manifest references/report-template-manifest_某校版.json
 ```
 
 ## 隐私提醒
 
-上传到公开仓库前请确认不要提交真实学生名单、成绩明细、教师隐私材料、学校内部审核文件、学校专属模板或未授权的原始报告。
+上传到公开仓库前请确认不包含真实学生名单、成绩明细、教师隐私材料、学校内部审核文件、固定院校专属模板或本机私有路径。

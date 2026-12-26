@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the Word report template keeps the source-report fidelity contract."""
+"""Verify the Word report template keeps the 2026.12.24 fidelity contract."""
 
 from __future__ import annotations
 
@@ -17,14 +17,14 @@ from lxml import etree
 SKILL_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TEMPLATE = SKILL_ROOT / "templates" / "课程目标达成评价报告_空模板.docx"
 DEFAULT_MANIFEST = SKILL_ROOT / "references" / "report-template-manifest.json"
-DEFAULT_REQUIRE_GENERIC_TITLE = True
+DEFAULT_DISALLOW_INSTITUTION = True
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 CHART_NS = "http://schemas.openxmlformats.org/drawingml/2006/chart"
 NS = {"w": W_NS, "a": A_NS, "c": CHART_NS}
 
-EXPECTED_TABLES = [(6, 8), (4, 4), (6, 13), (11, 8), (4, 4), (4, 2)]
+EXPECTED_TABLES = [(6, 8), (4, 4), (6, 13), (12, 10), (4, 4), (4, 2)]
 EXPECTED_SECTION_SETUPS = [
     (6623685, 9359900, 720090, 720090, 720090, 720090),
     (9359900, 6623685, 720090, 720090, 720090, 720090),
@@ -37,10 +37,36 @@ DISALLOWED_SOURCE_STRINGS = [
     "偏导数",
     "重积分",
     "曲线积分",
+    "黄运平",
+    "月平",
+    "陈华",
+    "陶月平",
+    "张雯",
+    "BIM工程造价应用",
+    "交通工程与智能建造学院",
+    "钢结构基本原理",
+    "24级工程造价",
+    "202410561XX",
+    "20231078XXX",
+    "30385",
+    "计算机科学与技术学院",
+    "Python 与 AI 编程",
+    "Python与 AI 编程",
+    "Python与",
+    "韦艳莹",
+    "24 级金融科技",
+    "数字经济学院",
+    "金融科技",
+    "0.7735",
+    "0.8454",
+    "0.9355",
     "0.715",
     "0.632",
     "0.606",
+    "20241066001",
+    "宋晓歌",
     "/Users/",
+    "C:\\Users\\",
     "file://",
 ]
 
@@ -126,7 +152,7 @@ def verify(
     docx_path: Path,
     *,
     manifest: dict[str, object] | None = None,
-    require_generic_title: bool = DEFAULT_REQUIRE_GENERIC_TITLE,
+    disallow_institution: bool = DEFAULT_DISALLOW_INSTITUTION,
 ) -> dict[str, object]:
     if not docx_path.exists():
         raise FileNotFoundError(docx_path)
@@ -152,13 +178,10 @@ def verify(
     elif (chart_shapes[0].width, chart_shapes[0].height) != expected_chart_size(manifest):
         errors.append("Word chart size changed")
 
-    if require_generic_title:
-        title_para = next((p for p in doc.paragraphs if "课程目标达成评价报告" in p.text), None)
-        if title_para is None or title_para.text.strip() != "课程目标达成评价报告":
-            errors.append(
-                f"generic template title must be exactly '课程目标达成评价报告', got {title_para.text.strip() if title_para else ''!r}"
-            )
-    hits, texts = scan_zip_text(docx_path, DISALLOWED_SOURCE_STRINGS)
+    disallowed = list(DISALLOWED_SOURCE_STRINGS)
+    if disallow_institution:
+        disallowed.append("南宁学院")
+    hits, texts = scan_zip_text(docx_path, disallowed)
     if hits:
         errors.append(f"template still contains source-course or private strings: {hits}")
 
@@ -185,6 +208,9 @@ def verify(
     if "<c:externalData" in chart_xml:
         errors.append("chart XML still contains c:externalData")
 
+    if not any("同一门课程有多个教学班" in p.text for p in doc.paragraphs):
+        errors.append("2026.12.24 multi-class note is missing below Table 0")
+
     placeholder_count = len(re.findall(r"【[^】]+】", document_xml))
     if placeholder_count < 20:
         warnings.append(f"placeholder count is low: {placeholder_count}")
@@ -192,7 +218,7 @@ def verify(
     return {
         "template": str(docx_path),
         "manifest": str(manifest.get("template", "")) if manifest else "",
-        "template_version": manifest.get("template_version", "2026" if len(doc.sections) == 3 else "legacy"),
+        "template_version": manifest.get("template_version", "2026.12.24"),
         "ok": not errors,
         "errors": errors,
         "warnings": warnings,
@@ -217,8 +243,8 @@ def main() -> None:
     if manifest_path is None and args.template.resolve() == DEFAULT_TEMPLATE.resolve() and DEFAULT_MANIFEST.exists():
         manifest_path = DEFAULT_MANIFEST
 
-    require_generic = DEFAULT_REQUIRE_GENERIC_TITLE and not args.allow_institution and (args.manifest is None)
-    result = verify(args.template, manifest=load_manifest(manifest_path), require_generic_title=require_generic)
+    disallow_inst = DEFAULT_DISALLOW_INSTITUTION and not args.allow_institution and (args.manifest is None)
+    result = verify(args.template, manifest=load_manifest(manifest_path), disallow_institution=disallow_inst)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if not result["ok"]:
         raise SystemExit(1)

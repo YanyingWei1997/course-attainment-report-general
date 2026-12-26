@@ -1,6 +1,6 @@
 {
   "template": "templates/课程目标达成评价报告_空模板.docx",
-  "template_version": "2026",
+  "template_version": "2026.12.24",
   "sections": 3,
   "section_page_setup": [
     {
@@ -42,8 +42,8 @@
       "cols": 13
     },
     {
-      "rows": 11,
-      "cols": 8
+      "rows": 12,
+      "cols": 10
     },
     {
       "rows": 4,
