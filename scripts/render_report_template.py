@@ -609,10 +609,30 @@ def paragraph_has_drawing(paragraph) -> bool:
     return bool(paragraph._p.findall(".//" + qn("w:drawing")))
 
 
+def remove_empty_paragraphs_before(paragraph) -> None:
+    """Remove empty spacer paragraphs immediately before a page-break paragraph,
+    never touching any paragraph that carries a section break or drawing."""
+    el = paragraph._p
+    while True:
+        prev = el.getprevious()
+        if prev is None or prev.tag != qn("w:p"):
+            break
+        p_pr = prev.find(qn("w:pPr"))
+        if p_pr is not None and p_pr.find(qn("w:sectPr")) is not None:
+            break
+        if prev.findall(".//" + qn("w:drawing")):
+            break
+        text = "".join(t.text or "" for t in prev.findall(".//" + qn("w:t"))).strip()
+        if text:
+            break
+        prev.getparent().remove(prev)
+
+
 def apply_pagination_rules(doc: Document) -> None:
     for idx, paragraph in enumerate(doc.paragraphs):
         text = paragraph.text.strip()
         if text == "四、课程目标达成评价结果":
+            remove_empty_paragraphs_before(paragraph)
             paragraph.paragraph_format.page_break_before = True
             paragraph.paragraph_format.keep_with_next = True
             paragraph.paragraph_format.keep_together = True
@@ -630,6 +650,7 @@ def apply_pagination_rules(doc: Document) -> None:
             paragraph.paragraph_format.keep_together = True
             for candidate in reversed(doc.paragraphs[:idx]):
                 if paragraph_has_drawing(candidate):
+                    remove_empty_paragraphs_before(candidate)
                     candidate.paragraph_format.page_break_before = True
                     candidate.paragraph_format.keep_with_next = True
                     candidate.paragraph_format.keep_together = True
@@ -923,6 +944,16 @@ def fill_basic_table(
 def fill_objective_method_table(doc: Document, objectives: list[dict[str, Any]]) -> None:
     table = doc.tables[1]
     ensure_simple_body_rows(table, len(objectives) + 1)
+    # Prevent mid-row splitting across pages and repeat header row on page break
+    for r_idx, tr in enumerate(table._tbl.findall(qn("w:tr"))):
+        tr_pr = tr.find(qn("w:trPr"))
+        if tr_pr is None:
+            tr_pr = OxmlElement("w:trPr")
+            tr.insert(0, tr_pr)
+        if tr_pr.find(qn("w:cantSplit")) is None:
+            tr_pr.append(OxmlElement("w:cantSplit"))
+        if r_idx == 0 and tr_pr.find(qn("w:tblHeader")) is None:
+            tr_pr.append(OxmlElement("w:tblHeader"))
     for idx, objective in enumerate(objectives, start=1):
         set_cell_with_bold_prefix(table.cell(idx, 0), f"课程目标{idx}：", objective_title(objective, idx), align="left", size_pt=10.5)
         grad_text = str(objective.get("graduation_requirement", "")).strip()
@@ -1433,6 +1464,10 @@ def fill_previous_improvement_table(doc: Document, report: dict[str, Any]) -> No
         set_cell_align_and_size(table.cell(row, 0), align=prob_align, size_pt=prob_size, bold=False)
         set_cell(table, row, 1, measure)
         set_cell_align_and_size(table.cell(row, 1), align="left", size_pt=body_size, bold=False)
+        # Keep each merged Problem+Measure row glued with its Effect row on the same page
+        for col_i in (0, 1):
+            for p in table.cell(row, col_i).paragraphs:
+                p.paragraph_format.keep_with_next = True
         set_cell(table, row + 1, 1, effect)
         set_cell_align_and_size(table.cell(row + 1, 1), align="left", size_pt=body_size, bold=False)
 
